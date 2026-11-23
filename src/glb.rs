@@ -26,5 +26,11 @@ pub fn parse(bytes: &[u8]) -> Result<Document<'_>, (&'static str, String)> {
     })?;
     let json = serde_json::from_slice::<Value>(c.json)
         .map_err(|e| ("D_GLB_JSON", format!("JSON chunk does not parse: {e}")))?;
+    if !json.is_object() {
+        return Err((
+            "D_GLB_JSON",
+            "JSON chunk root must be an object".to_string(),
+        ));
+    }
     Ok(Document { json, bin: c.bin })
 }

@@ -1630,4 +1630,206 @@ mod tests {
         let r = check_glb(&pack_bin(&doc, &[0u8; 48]));
         assert!(r.diags.is_empty(), "unexpected: {:?}", diags_str(&r));
     }
+
+    #[test]
+    fn container_rejects_non_object_json_root() {
+        for raw_json in [b"[]" as &[u8], b"null", b"123", b"\"hello\""] {
+            let glb = glbkit::container::write(raw_json, &[]).unwrap();
+            let r = check_glb_with_class(&glb, None, Some(budget::AssetClass::Prop));
+            assert_eq!(
+                codes(&r),
+                vec!["D_GLB_JSON"],
+                "non-object JSON {} must fail D_GLB_JSON",
+                String::from_utf8_lossy(raw_json)
+            );
+        }
+    }
+
+    #[test]
+    fn weights_rejects_invalid_accessor_and_view_numbers() {
+        let bin = vec![0u8; 32];
+        let bad_cases = [
+            (
+                "negative_count",
+                json!([
+                    {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                    {"bufferView": 1, "componentType": 5126, "type": "VEC4", "count": -1},
+                ]),
+                json!([{"byteOffset": 0, "byteLength": 4}, {"byteOffset": 4, "byteLength": 16}]),
+            ),
+            (
+                "overflow_count",
+                json!([
+                    {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                    {"bufferView": 1, "componentType": 5126, "type": "VEC4", "count": 1e25},
+                ]),
+                json!([{"byteOffset": 0, "byteLength": 4}, {"byteOffset": 4, "byteLength": 16}]),
+            ),
+            (
+                "missing_count",
+                json!([
+                    {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                    {"bufferView": 1, "componentType": 5126, "type": "VEC4"},
+                ]),
+                json!([{"byteOffset": 0, "byteLength": 4}, {"byteOffset": 4, "byteLength": 16}]),
+            ),
+            (
+                "negative_view_offset",
+                json!([
+                    {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                    {"bufferView": 1, "componentType": 5126, "type": "VEC4", "count": 1},
+                ]),
+                json!([{"byteOffset": 0, "byteLength": 4}, {"byteOffset": -4, "byteLength": 16}]),
+            ),
+            (
+                "bad_view_stride",
+                json!([
+                    {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                    {"bufferView": 1, "componentType": 5126, "type": "VEC4", "count": 1},
+                ]),
+                json!([{"byteOffset": 0, "byteLength": 4}, {"byteOffset": 4, "byteLength": 16, "byteStride": "bad"}]),
+            ),
+        ];
+        for (name, accs, views) in bad_cases {
+            let doc = skel_doc(
+                json!({"JOINTS_0": 0, "WEIGHTS_0": 1}),
+                accs,
+                views,
+                bin.len(),
+            );
+            let r = check_glb(&pack_bin(&doc, &bin));
+            assert!(
+                codes(&r).contains(&"W_BAD_ACCESSOR"),
+                "case '{name}' must emit W_BAD_ACCESSOR, got {:?}",
+                diags_str(&r)
+            );
+        }
+    }
+
+    #[test]
+    fn weights_non_finite_and_negative_weights_flag() {
+        let cases: [(&str, [f32; 4]); 4] = [
+            ("nan", [f32::NAN, 0.5, 0.5, 0.0]),
+            ("pos_inf", [f32::INFINITY, 0.0, 0.0, 0.0]),
+            (
+                "canceling_inf",
+                [f32::INFINITY, f32::NEG_INFINITY, 1.0, 0.0],
+            ),
+            ("negative_sum_1", [-0.5, 1.5, 0.0, 0.0]),
+        ];
+        for (name, w) in cases {
+            let mut bin = vec![0u8, 1, 2, 3];
+            bin.extend_from_slice(&f32s(&w));
+            let doc = skel_doc(
+                json!({"JOINTS_0": 0, "WEIGHTS_0": 1}),
+                json!([
+                    {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                    {"bufferView": 1, "componentType": 5126, "type": "VEC4", "count": 1},
+                ]),
+                json!([
+                    {"byteOffset": 0, "byteLength": 4},
+                    {"byteOffset": 4, "byteLength": 16},
+                ]),
+                bin.len(),
+            );
+            let r = check_glb(&pack_bin(&doc, &bin));
+            assert!(
+                codes(&r).contains(&"W_UNNORMALIZED"),
+                "weight case '{name}' must emit W_UNNORMALIZED, got {:?}",
+                diags_str(&r)
+            );
+        }
+    }
+
+    #[test]
+    fn defects_accessor_bounds_huge_count_overflow() {
+        let doc = json!({
+            "nodes": [{"name": "DEF-a"}],
+            "skins": [{"joints": [0]}],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "type": "VEC3", "count": 1e25},
+            ],
+            "bufferViews": [
+                {"byteOffset": 0, "byteLength": 12},
+            ],
+            "buffers": [{"byteLength": 12}],
+        });
+        let r = check_glb(&pack_bin(&doc, &[0u8; 12]));
+        assert!(
+            codes(&r).contains(&"X_ACCESSOR_BOUNDS"),
+            "overflowing JSON count 1e25 must emit X_ACCESSOR_BOUNDS, got {:?}",
+            diags_str(&r)
+        );
+    }
+
+    #[test]
+    fn weights_third_set_over_four_and_zero_extra_set_clean() {
+        // Set0: 3 nonzero influences (sum 0.75); Set1: 1 nonzero (sum 0.90);
+        // Set2: 1 nonzero (sum 1.00) -> 5 nonzero influences total across 3 sets.
+        let mut bin = vec![0u8, 1, 2, 0];
+        bin.extend_from_slice(&f32s(&[0.25, 0.25, 0.25, 0.0]));
+        bin.extend_from_slice(&[3u8, 0, 0, 0]);
+        bin.extend_from_slice(&f32s(&[0.15, 0.0, 0.0, 0.0]));
+        bin.extend_from_slice(&[1u8, 0, 0, 0]);
+        bin.extend_from_slice(&f32s(&[0.10, 0.0, 0.0, 0.0]));
+        let doc = skel_doc(
+            json!({
+                "JOINTS_0": 0, "WEIGHTS_0": 1,
+                "JOINTS_1": 2, "WEIGHTS_1": 3,
+                "JOINTS_2": 4, "WEIGHTS_2": 5,
+            }),
+            json!([
+                {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                {"bufferView": 1, "componentType": 5126, "type": "VEC4", "count": 1},
+                {"bufferView": 2, "componentType": 5121, "type": "VEC4", "count": 1},
+                {"bufferView": 3, "componentType": 5126, "type": "VEC4", "count": 1},
+                {"bufferView": 4, "componentType": 5121, "type": "VEC4", "count": 1},
+                {"bufferView": 5, "componentType": 5126, "type": "VEC4", "count": 1},
+            ]),
+            json!([
+                {"byteOffset": 0, "byteLength": 4},
+                {"byteOffset": 4, "byteLength": 16},
+                {"byteOffset": 20, "byteLength": 4},
+                {"byteOffset": 24, "byteLength": 16},
+                {"byteOffset": 40, "byteLength": 4},
+                {"byteOffset": 44, "byteLength": 16},
+            ]),
+            bin.len(),
+        );
+        let r = check_glb(&pack_bin(&doc, &bin));
+        assert!(
+            codes(&r).contains(&"W_OVER_INFLUENCE"),
+            "{:?}",
+            diags_str(&r)
+        );
+        assert!(
+            !codes(&r).contains(&"W_UNNORMALIZED"),
+            "{:?}",
+            diags_str(&r)
+        );
+
+        // Dummy all-zero WEIGHTS_1 with 4 influences in WEIGHTS_0 must pass cleanly.
+        let mut bin_ok = vec![0u8, 1, 2, 3];
+        bin_ok.extend_from_slice(&f32s(&[0.25, 0.25, 0.25, 0.25]));
+        bin_ok.extend_from_slice(&[0u8, 0, 0, 0]);
+        bin_ok.extend_from_slice(&f32s(&[0.0, 0.0, 0.0, 0.0]));
+        let doc_ok = skel_doc(
+            json!({"JOINTS_0": 0, "WEIGHTS_0": 1, "JOINTS_1": 2, "WEIGHTS_1": 3}),
+            json!([
+                {"bufferView": 0, "componentType": 5121, "type": "VEC4", "count": 1},
+                {"bufferView": 1, "componentType": 5126, "type": "VEC4", "count": 1},
+                {"bufferView": 2, "componentType": 5121, "type": "VEC4", "count": 1},
+                {"bufferView": 3, "componentType": 5126, "type": "VEC4", "count": 1},
+            ]),
+            json!([
+                {"byteOffset": 0, "byteLength": 4},
+                {"byteOffset": 4, "byteLength": 16},
+                {"byteOffset": 20, "byteLength": 4},
+                {"byteOffset": 24, "byteLength": 16},
+            ]),
+            bin_ok.len(),
+        );
+        let r_ok = check_glb(&pack_bin(&doc_ok, &bin_ok));
+        assert!(r_ok.diags.is_empty(), "unexpected: {:?}", diags_str(&r_ok));
+    }
 }

@@ -39,28 +39,46 @@ pub(crate) fn layout_of(
     let bv = arr(json, "bufferViews")
         .get(bvi)
         .ok_or_else(|| format!("{what} accessor {ai} references missing bufferView {bvi}"))?;
-    let num = |v: &Value, k: &str| v.get(k).and_then(as_idx);
-    let byte_offset = num(bv, "byteOffset").unwrap_or(0);
-    let view = View {
-        buffer: num(bv, "buffer").unwrap_or(0),
-        byte_offset,
+    let opt_idx = |v: &Value, k: &str, owner: &str| -> Result<Option<usize>, String> {
+        match v.get(k) {
+            None => Ok(None),
+            Some(val) => as_idx(val)
+                .map(Some)
+                .ok_or_else(|| format!("{owner} has invalid {k}")),
+        }
+    };
+    let bv_ctx = format!("{what} accessor {ai} bufferView {bvi}");
+    let acc_ctx = format!("{what} accessor {ai}");
+    let byte_offset = opt_idx(bv, "byteOffset", &bv_ctx)?.unwrap_or(0);
+    let byte_length = match opt_idx(bv, "byteLength", &bv_ctx)? {
+        Some(len) => len,
         // byteLength is required; when absent, X_ACCESSOR_BOUNDS skips the
         // view and reads stay bounded by BIN alone.
-        byte_length: num(bv, "byteLength").unwrap_or(bin_len.saturating_sub(byte_offset)),
-        byte_stride: num(bv, "byteStride"),
+        None => bin_len.saturating_sub(byte_offset),
+    };
+    let view = View {
+        buffer: opt_idx(bv, "buffer", &bv_ctx)?.unwrap_or(0),
+        byte_offset,
+        byte_length,
+        byte_stride: opt_idx(bv, "byteStride", &bv_ctx)?,
+    };
+    let count = opt_idx(acc, "count", &acc_ctx)?
+        .ok_or_else(|| format!("{what} accessor {ai} has missing count"))?;
+    let normalized = match acc.get("normalized") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| format!("{what} accessor {ai} has non-boolean normalized"))?,
     };
     let desc = Desc {
-        count: num(acc, "count").unwrap_or(0),
+        count,
         component_type: acc
             .get("componentType")
             .and_then(Value::as_u64)
             .unwrap_or(0),
         kind: acc.get("type").and_then(Value::as_str).unwrap_or(""),
-        normalized: acc
-            .get("normalized")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        byte_offset: num(acc, "byteOffset").unwrap_or(0),
+        normalized,
+        byte_offset: opt_idx(acc, "byteOffset", &acc_ctx)?.unwrap_or(0),
         view: Some(view),
     };
     let lay = Layout::resolve(&desc, bin_len).map_err(|e| match e {
@@ -132,7 +150,9 @@ pub fn check_weights(json: &Value, bin: &[u8]) -> (Vec<(&'static str, String)>, 
     skinned.sort_unstable();
     skinned.dedup();
     for mi in skinned {
-        let mesh = &meshes[mi];
+        let Some(mesh) = meshes.get(mi) else {
+            continue;
+        };
         let mtag = match mesh.get("name").and_then(Value::as_str) {
             Some(n) if !n.is_empty() => format!("mesh {mi} '{n}'"),
             _ => format!("mesh {mi}"),
@@ -232,7 +252,10 @@ pub fn check_weights(json: &Value, bin: &[u8]) -> (Vec<(&'static str, String)>, 
             if skipped {
                 continue;
             }
-            let count = layouts[0].1.count;
+            let Some((_, first_w)) = layouts.first() else {
+                continue;
+            };
+            let count = first_w.count;
             if layouts
                 .iter()
                 .any(|(j, w)| j.count != count || w.count != count)
@@ -248,6 +271,7 @@ pub fn check_weights(json: &Value, bin: &[u8]) -> (Vec<(&'static str, String)>, 
             let mut over_v = 0usize;
             let mut over_k = 0usize;
             let mut bad = 0usize;
+            let mut bad_has_neg = false;
             let mut bad_v = 0usize;
             let mut bad_sum = 0.0f64;
             let mut bad_dev = 0.0f64;
@@ -255,12 +279,16 @@ pub fn check_weights(json: &Value, bin: &[u8]) -> (Vec<(&'static str, String)>, 
             for v in 0..count {
                 let mut inf = 0usize;
                 let mut sum = 0.0f64;
+                let mut neg_vert = false;
                 for (_, wl) in &layouts {
                     for k in 0..4 {
                         match weight_at(bin, wl, v, k) {
                             Some(x) => {
                                 if x != 0.0 {
                                     inf += 1;
+                                }
+                                if x < -1e-6 {
+                                    neg_vert = true;
                                 }
                                 sum += x;
                             }
@@ -286,9 +314,10 @@ pub fn check_weights(json: &Value, bin: &[u8]) -> (Vec<(&'static str, String)>, 
                     }
                 }
                 let dev = (sum - 1.0).abs();
-                if dev.is_nan() || dev > WEIGHT_TOL {
+                if dev.is_nan() || dev > WEIGHT_TOL || neg_vert {
                     bad += 1;
-                    if bad == 1 || dev.is_nan() || dev > bad_dev {
+                    bad_has_neg |= neg_vert;
+                    if bad == 1 || dev.is_nan() || (!bad_dev.is_nan() && dev > bad_dev) {
                         bad_v = v;
                         bad_sum = sum;
                         bad_dev = dev;
@@ -312,10 +341,15 @@ pub fn check_weights(json: &Value, bin: &[u8]) -> (Vec<(&'static str, String)>, 
                 ));
             }
             if bad > 0 {
+                let reason = if bad_has_neg && !bad_dev.is_nan() && bad_dev <= WEIGHT_TOL {
+                    "with negative weights"
+                } else {
+                    "with weights not summing to 1.0"
+                };
                 out.push((
                     "W_UNNORMALIZED",
                     format!(
-                        "{ptag}: {bad} {} with weights not summing to 1.0 \
+                        "{ptag}: {bad} {} {reason} \
                          (worst: vertex {bad_v} sum={bad_sum:.3})",
                         plural(bad, "vertex", "vertices"),
                     ),
@@ -387,7 +421,8 @@ pub(crate) fn used_nodes(json: &Value, bin: &[u8], mi: usize) -> Option<BTreeSet
             }
             layouts.push((jl, wl));
         }
-        let count = layouts[0].1.count;
+        let (_, first_w) = layouts.first()?;
+        let count = first_w.count;
         if layouts
             .iter()
             .any(|(j, w)| j.count != count || w.count != count)

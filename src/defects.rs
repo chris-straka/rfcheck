@@ -14,6 +14,16 @@ use crate::weights;
 use glbkit::accessor::{type_width, Component};
 use serde_json::Value;
 
+/// True when a JSON number represents a non-negative integer that overflows `usize`.
+fn is_overflowing_uint(v: Option<&Value>) -> bool {
+    let Some(v) = v else {
+        return false;
+    };
+    v.as_u64().is_some_and(|n| usize::try_from(n).is_err())
+        || v.as_f64()
+            .is_some_and(|f| f.is_finite() && f >= 0.0 && f > usize::MAX as f64 && f.fract() == 0.0)
+}
+
 /// Every accessor's dense byte range must sit inside its
 /// bufferView, the declared buffer length, and the actual BIN chunk.
 fn check_bounds(json: &Value, bin: &[u8], out: &mut Vec<(&'static str, String)>) {
@@ -42,6 +52,18 @@ fn check_bounds(json: &Value, bin: &[u8], out: &mut Vec<(&'static str, String)>)
             Some(n) if n <= 4 => n,
             _ => continue,
         };
+        if is_overflowing_uint(acc.get("count"))
+            || is_overflowing_uint(acc.get("byteOffset"))
+            || is_overflowing_uint(bv.get("byteOffset"))
+            || is_overflowing_uint(bv.get("byteLength"))
+            || is_overflowing_uint(bv.get("byteStride"))
+        {
+            out.push((
+                "X_ACCESSOR_BOUNDS",
+                format!("accessor {ai}: byte range overflows"),
+            ));
+            continue;
+        }
         let elem = csz * ncomp;
         let stride = bv
             .get("byteStride")
@@ -237,9 +259,12 @@ fn check_joint_range(json: &Value, bin: &[u8], out: &mut Vec<(&'static str, Stri
         }
     }
     for (mi, si) in pairs {
-        let jlen = arr(&skins[si], "joints").len();
+        let (Some(mesh), Some(skin)) = (meshes.get(mi), skins.get(si)) else {
+            continue;
+        };
+        let jlen = arr(skin, "joints").len();
         let mtag = mesh_tag(meshes, mi);
-        for (pi, prim) in arr(&meshes[mi], "primitives").iter().enumerate() {
+        for (pi, prim) in arr(mesh, "primitives").iter().enumerate() {
             let attrs = prim.get("attributes");
             for n in 0.. {
                 let jk = format!("JOINTS_{n}");
