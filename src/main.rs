@@ -61,8 +61,7 @@ fn main() -> ExitCode {
     let mut only_files = false;
     let mut print_budget = false;
     let mut i = 0;
-    while i < raw.len() {
-        let a = &raw[i];
+    while let Some(a) = raw.get(i) {
         if only_files {
             files.push(a);
         } else if a == "--" {
@@ -208,20 +207,20 @@ fn main() -> ExitCode {
             Some(set.for_class(class))
         } else if want_budget {
             match budget::discover_budget_file(path) {
-                Some(found) => {
-                    if !discovered_cache.contains_key(&found) {
-                        match budget::load_budget_set(&found) {
-                            Ok(set) => {
-                                discovered_cache.insert(found.clone(), set);
-                            }
-                            Err(e) => {
-                                eprintln!("rfcheck: {e}");
+                Some(found) => match discovered_cache.entry(found) {
+                    std::collections::btree_map::Entry::Occupied(e) => {
+                        Some(e.into_mut().for_class(class))
+                    }
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        match budget::load_budget_set(e.key()) {
+                            Ok(set) => Some(e.insert(set).for_class(class)),
+                            Err(err) => {
+                                eprintln!("rfcheck: {err}");
                                 return ExitCode::from(2);
                             }
                         }
                     }
-                    discovered_cache.get(&found).map(|s| s.for_class(class))
-                }
+                },
                 None => Some(default_budgets.for_class(class)),
             }
         } else {

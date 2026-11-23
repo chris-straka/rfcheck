@@ -96,8 +96,8 @@ fn node_local_matrix(n: &Value) -> [f64; 16] {
     if let Some(m) = n.get("matrix").and_then(Value::as_array) {
         if m.len() == 16 {
             let mut out = [0.0f64; 16];
-            for (i, v) in m.iter().enumerate() {
-                out[i] = v.as_f64().unwrap_or(0.0);
+            for (slot, v) in out.iter_mut().zip(m.iter()) {
+                *slot = v.as_f64().unwrap_or(0.0);
             }
             return out;
         }
@@ -106,37 +106,37 @@ fn node_local_matrix(n: &Value) -> [f64; 16] {
         .get("translation")
         .and_then(Value::as_array)
         .filter(|a| a.len() == 3)
-        .map(|a| {
-            [
-                a[0].as_f64().unwrap_or(0.0),
-                a[1].as_f64().unwrap_or(0.0),
-                a[2].as_f64().unwrap_or(0.0),
-            ]
+        .and_then(|a| {
+            Some([
+                a.first()?.as_f64().unwrap_or(0.0),
+                a.get(1)?.as_f64().unwrap_or(0.0),
+                a.get(2)?.as_f64().unwrap_or(0.0),
+            ])
         })
         .unwrap_or([0.0, 0.0, 0.0]);
     let s = n
         .get("scale")
         .and_then(Value::as_array)
         .filter(|a| a.len() == 3)
-        .map(|a| {
-            [
-                a[0].as_f64().unwrap_or(1.0),
-                a[1].as_f64().unwrap_or(1.0),
-                a[2].as_f64().unwrap_or(1.0),
-            ]
+        .and_then(|a| {
+            Some([
+                a.first()?.as_f64().unwrap_or(1.0),
+                a.get(1)?.as_f64().unwrap_or(1.0),
+                a.get(2)?.as_f64().unwrap_or(1.0),
+            ])
         })
         .unwrap_or([1.0, 1.0, 1.0]);
     let q = n
         .get("rotation")
         .and_then(Value::as_array)
         .filter(|a| a.len() == 4)
-        .map(|a| {
-            [
-                a[0].as_f64().unwrap_or(0.0),
-                a[1].as_f64().unwrap_or(0.0),
-                a[2].as_f64().unwrap_or(0.0),
-                a[3].as_f64().unwrap_or(1.0),
-            ]
+        .and_then(|a| {
+            Some([
+                a.first()?.as_f64().unwrap_or(0.0),
+                a.get(1)?.as_f64().unwrap_or(0.0),
+                a.get(2)?.as_f64().unwrap_or(0.0),
+                a.get(3)?.as_f64().unwrap_or(1.0),
+            ])
         })
         .unwrap_or([0.0, 0.0, 0.0, 1.0]);
     let [qx, qy, qz, qw] = q;
@@ -244,12 +244,14 @@ fn extract_world_tris(json: &Value, bin: &[u8]) -> Vec<Tri> {
                 break;
             }
             chain.push(idx);
-            cur = parent[idx];
+            cur = parent.get(idx).copied().flatten();
             hops += 1;
         }
         let mut wm = mat4_identity();
         for &idx in chain.iter().rev() {
-            wm = mat4_mul(&wm, &node_local_matrix(&nodes[idx]));
+            if let Some(nd) = nodes.get(idx) {
+                wm = mat4_mul(&wm, &node_local_matrix(nd));
+            }
         }
         instances.push((mi, wm));
     }
@@ -262,7 +264,9 @@ fn extract_world_tris(json: &Value, bin: &[u8]) -> Vec<Tri> {
     let mut tris = Vec::new();
     for (mi, wm) in instances {
         let flip_winding = mat4_det3(&wm) < 0.0;
-        let mesh = &meshes[mi];
+        let Some(mesh) = meshes.get(mi) else {
+            continue;
+        };
         for prim in arr(mesh, "primitives") {
             let mode = prim.get("mode").and_then(Value::as_u64).unwrap_or(4);
             if mode != 4 && mode != 5 {
@@ -357,7 +361,7 @@ fn extract_world_tris(json: &Value, bin: &[u8]) -> Vec<Tri> {
                     k += 3;
                 }
             } else {
-                for k in 0..n_idx - 2 {
+                for k in 0..n_idx.saturating_sub(2) {
                     if let (Some(a), Some(b), Some(c)) =
                         (read_idx(k), read_idx(k + 1), read_idx(k + 2))
                     {
@@ -429,6 +433,9 @@ fn align_if_different_frame(cand: &mut [Tri], ref_tris: &[Tri]) {
 
     let scale_diff = (ch - rh).abs() / rh;
     let shift = ((ccx - rcx).powi(2) + (clo[1] - rlo[1]).powi(2) + (ccz - rcz).powi(2)).sqrt();
+    if !rh.is_finite() || !ch.is_finite() || !shift.is_finite() || !span.is_finite() {
+        return;
+    }
     let need_scale_shift = scale_diff > 0.05 || shift > 0.08 * rh;
     let s = if need_scale_shift { rh / ch } else { 1.0 };
 
@@ -644,9 +651,18 @@ fn check_reference_folds(cand: &[Tri], ref_tris: &[Tri], out: &mut Vec<(&'static
                         if rad > 0 && dx.abs() < rad && dy.abs() < rad && dz.abs() < rad {
                             continue;
                         }
-                        if let Some(list) = grid.get(&[cc[0] + dx, cc[1] + dy, cc[2] + dz]) {
+                        let (Some(gx), Some(gy), Some(gz)) = (
+                            cc[0].checked_add(dx),
+                            cc[1].checked_add(dy),
+                            cc[2].checked_add(dz),
+                        ) else {
+                            continue;
+                        };
+                        if let Some(list) = grid.get(&[gx, gy, gz]) {
                             for &ri in list {
-                                let rt = &ref_tris[ri];
+                                let Some(rt) = ref_tris.get(ri) else {
+                                    continue;
+                                };
                                 let (d2, bary) =
                                     closest_point_on_tri(t.center, rt.p[0], rt.p[1], rt.p[2]);
                                 if d2 < best_d2 {
@@ -668,8 +684,10 @@ fn check_reference_folds(cand: &[Tri], ref_tris: &[Tri], out: &mut Vec<(&'static
         if best_d2 > max_match_sq {
             continue;
         }
+        let (Some(rsn), Some(rt)) = (ref_smooth_n.get(ri), ref_tris.get(ri)) else {
+            continue;
+        };
         checked += 1;
-        let rsn = &ref_smooth_n[ri];
         let interp = unit([
             rsn[0][0] * bary[0] + rsn[1][0] * bary[1] + rsn[2][0] * bary[2],
             rsn[0][1] * bary[0] + rsn[1][1] * bary[1] + rsn[2][1] * bary[2],
@@ -678,7 +696,7 @@ fn check_reference_folds(cand: &[Tri], ref_tris: &[Tri], out: &mut Vec<(&'static
         // Compare against both smooth interpolated normal and raw face normal;
         // take the closer one so sharp intentional creases on the reference don't false-alarm.
         let d_smooth = dot(t.n, interp).clamp(-1.0, 1.0);
-        let d_face = dot(t.n, ref_tris[ri].n).clamp(-1.0, 1.0);
+        let d_face = dot(t.n, rt.n).clamp(-1.0, 1.0);
         let d_best = d_smooth.max(d_face);
         if d_best < cos_35 {
             folds_35 += 1;
@@ -713,7 +731,7 @@ fn check_reference_folds(cand: &[Tri], ref_tris: &[Tri], out: &mut Vec<(&'static
 /// 1D squared Euclidean distance transform (Felzenszwalb-Huttenlocher, O(n)).
 fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
     let n = f.len();
-    if n == 0 {
+    if n == 0 || out.len() < n || v.len() < n || z.len() <= n {
         return;
     }
     let mut k = 0usize;
@@ -721,15 +739,16 @@ fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
     z[0] = f64::NEG_INFINITY;
     z[1] = f64::INFINITY;
     for q in 1..n {
-        let mut s = ((f[q] + (q * q) as f64) - (f[v[k]] + (v[k] * v[k]) as f64))
-            / (2.0 * (q as f64 - v[k] as f64));
+        let qf = q as f64;
+        let mut vk = v[k] as f64;
+        let mut s = ((f[q] + qf * qf) - (f[v[k]] + vk * vk)) / (2.0 * (qf - vk));
         while s <= z[k] {
             if k == 0 {
                 break;
             }
             k -= 1;
-            s = ((f[q] + (q * q) as f64) - (f[v[k]] + (v[k] * v[k]) as f64))
-                / (2.0 * (q as f64 - v[k] as f64));
+            vk = v[k] as f64;
+            s = ((f[q] + qf * qf) - (f[v[k]] + vk * vk)) / (2.0 * (qf - vk));
         }
         k += 1;
         v[k] = q;
@@ -748,11 +767,14 @@ fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
 
 /// 2D exact Euclidean distance transform from `true` pixels in `mask` (w x h).
 fn distance_transform_2d(mask: &[bool], w: usize, h: usize) -> Vec<f64> {
-    if w == 0 || h == 0 {
+    let Some(total) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || mask.len() < total {
         return Vec::new();
     }
     const INF: f64 = 1e12;
-    let mut tmp = vec![INF; w * h];
+    let mut tmp = vec![INF; total];
     let mut f = vec![0.0f64; w.max(h)];
     let mut d = vec![0.0f64; w.max(h)];
     let mut v = vec![0usize; w.max(h)];
@@ -769,7 +791,7 @@ fn distance_transform_2d(mask: &[bool], w: usize, h: usize) -> Vec<f64> {
         }
     }
     // Rows
-    let mut out = vec![0.0f64; w * h];
+    let mut out = vec![0.0f64; total];
     for y in 0..h {
         let row = &tmp[y * w..(y + 1) * w];
         edt_1d(row, &mut d[..w], &mut v[..w], &mut z[..=w]);
@@ -789,7 +811,16 @@ fn rasterize_ortho_silhouette(
     az_deg: f64,
     res: usize,
 ) -> Vec<bool> {
-    let mut mask = vec![false; res * res];
+    let Some(total) = res.checked_mul(res) else {
+        return Vec::new();
+    };
+    if res == 0 || !span.is_finite() || span <= 0.0 {
+        return Vec::new();
+    }
+    let Ok(res_i) = isize::try_from(res) else {
+        return Vec::new();
+    };
+    let mut mask = vec![false; total];
     let az = az_deg.to_radians();
     let ca = az.cos();
     let sa = az.sin();
@@ -813,18 +844,21 @@ fn rasterize_ortho_silhouette(
         let (x0, y0) = proj(t.p[0]);
         let (x1, y1) = proj(t.p[1]);
         let (x2, y2) = proj(t.p[2]);
+        if ![x0, y0, x1, y1, x2, y2].iter().all(|v| v.is_finite()) {
+            continue;
+        }
 
         let min_x = x0.min(x1).min(x2).floor() as isize;
         let max_x = x0.max(x1).max(x2).ceil() as isize;
         let min_y = y0.min(y1).min(y2).floor() as isize;
         let max_y = y0.max(y1).max(y2).ceil() as isize;
-        if max_x < 0 || max_y < 0 || min_x >= res as isize || min_y >= res as isize {
+        if max_x < 0 || max_y < 0 || min_x >= res_i || min_y >= res_i {
             continue;
         }
         let ix0 = min_x.max(0) as usize;
-        let ix1 = max_x.min(res as isize - 1) as usize;
+        let ix1 = max_x.min(res_i - 1) as usize;
         let iy0 = min_y.max(0) as usize;
-        let iy1 = max_y.min(res as isize - 1) as usize;
+        let iy1 = max_y.min(res_i - 1) as usize;
 
         let area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
         if area.abs() < 1e-6 {
@@ -848,7 +882,13 @@ fn rasterize_ortho_silhouette(
 }
 
 fn extract_contour(mask: &[bool], w: usize, h: usize) -> Vec<bool> {
-    let mut contour = vec![false; w * h];
+    let Some(total) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    if w == 0 || h == 0 || mask.len() < total {
+        return Vec::new();
+    }
+    let mut contour = vec![false; total];
     for y in 0..h {
         for x in 0..w {
             if !mask[y * w + x] {
@@ -938,7 +978,10 @@ fn check_silhouette_drift(cand: &[Tri], ref_tris: &[Tri], out: &mut Vec<(&'stati
             continue;
         }
         dists.sort_by(|a, b| a.total_cmp(b));
-        let p99 = dists[(dists.len() * 99 / 100).min(dists.len() - 1)];
+        let p99 = dists
+            .get((dists.len() * 99 / 100).min(dists.len().saturating_sub(1)))
+            .copied()
+            .unwrap_or(0.0);
         let over_2_cnt = dists.iter().filter(|&&d| d > 2.0).count();
         let max_d = *dists.last().unwrap_or(&0.0);
         if p99 > worst_p99 {
@@ -1202,5 +1245,59 @@ mod tests {
                 .map(|d| (d.code, &d.detail))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn far_outlier_triangle_does_not_overflow_spatial_grid() {
+        // Reference sphere around cy=1.55 (span ~0.26). Candidate adds a symmetric
+        // pair of huge-X triangles at +/-1e20 while preserving center/height so
+        // align_if_different_frame leaves coordinates unscaled, hitting i32::MAX grid cells.
+        let ref_glb = build_head_sphere(false, false);
+        let pos: [[f32; 3]; 6] = [
+            [1e20, 1.42, 0.0],
+            [1e20, 1.68, 0.0],
+            [1e20, 1.55, 0.1],
+            [-1e20, 1.42, 0.0],
+            [-1e20, 1.68, 0.0],
+            [-1e20, 1.55, 0.1],
+        ];
+        let mut bin = Vec::new();
+        for p in &pos {
+            for &x in p {
+                bin.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let doc = json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Outlier", "mesh": 0}],
+            "meshes": [{"name": "Outlier", "primitives": [{"attributes": {"POSITION": 0}}]}],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": bin.len()}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3"}],
+        });
+        let cand_glb = pack_bin(&doc, &bin);
+        let opts = checks::CheckOpts {
+            strict_mesh: true,
+            reference: Some(&ref_glb),
+            ..Default::default()
+        };
+        let _r = checks::check_glb_with_opts(&cand_glb, None, Some(AssetClass::Prop), &opts);
+    }
+
+    #[test]
+    fn silhouette_rasterizer_and_contour_handle_edge_cases_safely() {
+        assert!(rasterize_ortho_silhouette(&[], [0.0; 3], 0.0, 0.0, 16).is_empty());
+        assert!(rasterize_ortho_silhouette(&[], [0.0; 3], 1.0, 0.0, 0).is_empty());
+        assert!(extract_contour(&[], 0, 0).is_empty());
+        assert!(extract_contour(&[true], 4, 4).is_empty());
+        let bad_tri = Tri {
+            p: [[f64::NAN, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            n: [0.0, 0.0, 1.0],
+            center: [0.0, 0.0, 0.0],
+        };
+        let mask = rasterize_ortho_silhouette(&[bad_tri], [0.0; 3], 2.0, 0.0, 8);
+        assert_eq!(mask.len(), 64);
+        assert!(mask.iter().all(|&b| !b));
     }
 }

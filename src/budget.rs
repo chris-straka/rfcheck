@@ -576,30 +576,29 @@ fn sane_dims(w: u32, h: u32) -> Option<(u32, u32)> {
 }
 
 fn png_dims(b: &[u8]) -> Option<(u32, u32)> {
-    if b.len() < 24 || &b[0..8] != b"\x89PNG\r\n\x1a\n" || &b[12..16] != b"IHDR" {
+    if b.get(0..8) != Some(b"\x89PNG\r\n\x1a\n".as_slice())
+        || b.get(12..16) != Some(b"IHDR".as_slice())
+    {
         return None;
     }
-    let w = u32::from_be_bytes(b[16..20].try_into().ok()?);
-    let h = u32::from_be_bytes(b[20..24].try_into().ok()?);
+    let w = u32::from_be_bytes(b.get(16..20)?.try_into().ok()?);
+    let h = u32::from_be_bytes(b.get(20..24)?.try_into().ok()?);
     sane_dims(w, h)
 }
 
 fn jpeg_dims(b: &[u8]) -> Option<(u32, u32)> {
-    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+    if b.get(0..2) != Some(&[0xFF, 0xD8]) {
         return None;
     }
     let mut at = 2usize;
-    while at + 1 < b.len() {
-        if b[at] != 0xFF {
+    while at.checked_add(1).is_some_and(|n| n < b.len()) {
+        if b.get(at) != Some(&0xFF) {
             return None;
         }
-        while at < b.len() && b[at] == 0xFF {
+        while b.get(at) == Some(&0xFF) {
             at += 1;
         }
-        if at >= b.len() {
-            return None;
-        }
-        let m = b[at];
+        let m = *b.get(at)?;
         at += 1;
         if m == 0xD8 || m == 0x01 || (0xD0..=0xD7).contains(&m) {
             continue; // standalone markers (no length field)
@@ -607,11 +606,10 @@ fn jpeg_dims(b: &[u8]) -> Option<(u32, u32)> {
         if m == 0xD9 || m == 0xDA {
             return None; // EOI / start-of-scan: no SOF follows
         }
-        if at + 1 >= b.len() {
-            return None;
-        }
-        let len = u16::from_be_bytes([b[at], b[at + 1]]) as usize;
-        if len < 2 || at + len > b.len() {
+        let len_bytes: [u8; 2] = b.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        let len = u16::from_be_bytes(len_bytes) as usize;
+        let seg_end = at.checked_add(len)?;
+        if len < 2 || seg_end > b.len() {
             return None;
         }
         let is_sof = matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC);
@@ -619,11 +617,13 @@ fn jpeg_dims(b: &[u8]) -> Option<(u32, u32)> {
             if len < 7 {
                 return None;
             }
-            let h = u16::from_be_bytes([b[at + 3], b[at + 4]]) as u32;
-            let w = u16::from_be_bytes([b[at + 5], b[at + 6]]) as u32;
+            let h_bytes: [u8; 2] = b.get(at + 3..at + 5)?.try_into().ok()?;
+            let w_bytes: [u8; 2] = b.get(at + 5..at + 7)?.try_into().ok()?;
+            let h = u16::from_be_bytes(h_bytes) as u32;
+            let w = u16::from_be_bytes(w_bytes) as u32;
             return sane_dims(w, h);
         }
-        at += len;
+        at = seg_end;
     }
     None
 }
@@ -631,11 +631,11 @@ fn jpeg_dims(b: &[u8]) -> Option<(u32, u32)> {
 const KTX2_MAGIC: &[u8; 12] = b"\xabKTX 20\xbb\r\n\x1a\n";
 
 fn ktx2_dims(b: &[u8]) -> Option<(u32, u32)> {
-    if b.len() < 28 || &b[0..12] != KTX2_MAGIC {
+    if b.get(0..12) != Some(KTX2_MAGIC.as_slice()) {
         return None;
     }
-    let w = u32::from_le_bytes(b[20..24].try_into().ok()?);
-    let h = u32::from_le_bytes(b[24..28].try_into().ok()?);
+    let w = u32::from_le_bytes(b.get(20..24)?.try_into().ok()?);
+    let h = u32::from_le_bytes(b.get(24..28)?.try_into().ok()?);
     sane_dims(w, h)
 }
 
@@ -793,16 +793,16 @@ fn deform_bone_count(json: &Value) -> usize {
     let mut seen: BTreeSet<usize> = BTreeSet::new();
     for skin in arr(json, "skins") {
         for j in arr(skin, "joints") {
-            let idx = j.as_u64().and_then(|n| usize::try_from(n).ok());
-            let is_def = idx.is_some_and(|i| {
-                nodes
-                    .get(i)
-                    .and_then(|n| n.get("name"))
-                    .and_then(Value::as_str)
-                    .is_some_and(glbkit::rig::is_deform_bone)
-            });
+            let Some(i) = j.as_u64().and_then(|n| usize::try_from(n).ok()) else {
+                continue;
+            };
+            let is_def = nodes
+                .get(i)
+                .and_then(|n| n.get("name"))
+                .and_then(Value::as_str)
+                .is_some_and(glbkit::rig::is_deform_bone);
             if is_def {
-                seen.insert(idx.unwrap_or(usize::MAX));
+                seen.insert(i);
             }
         }
     }
@@ -956,12 +956,18 @@ fn check_sockets(json: &Value, class: Option<AssetClass>, out: &mut Vec<(&'stati
     let mut parent: Vec<Option<usize>> = vec![None; nodes.len()];
     for (i, nd) in nodes.iter().enumerate() {
         for c in arr(nd, "children").iter().filter_map(as_idx) {
-            if c < nodes.len() {
-                parent[c] = Some(i);
+            if let Some(slot) = parent.get_mut(c) {
+                *slot = Some(i);
             }
         }
     }
-    let name = |i: usize| nodes[i].get("name").and_then(Value::as_str).unwrap_or("");
+    let name = |i: usize| {
+        nodes
+            .get(i)
+            .and_then(|n| n.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    };
     let mut has_hand = false;
     for i in 0..nodes.len() {
         let n = name(i);
@@ -977,7 +983,7 @@ fn check_sockets(json: &Value, class: Option<AssetClass>, out: &mut Vec<(&'stati
             continue;
         }
         // Walk up (bounded: cycles are B_NODE_CYCLE's business).
-        let mut at = parent[i];
+        let mut at = parent.get(i).copied().flatten();
         let mut steps = 0;
         let mut under_bone = false;
         while let Some(p) = at {
@@ -989,7 +995,7 @@ fn check_sockets(json: &Value, class: Option<AssetClass>, out: &mut Vec<(&'stati
             if steps > nodes.len() {
                 break;
             }
-            at = parent[p];
+            at = parent.get(p).copied().flatten();
         }
         if !under_bone {
             out.push((
@@ -1223,13 +1229,14 @@ mod tests {
         assert_eq!(parse_class("monster"), Some(Monster));
         assert_eq!(parse_class("prop"), Some(Prop));
         assert_eq!(parse_class("weapon"), Some(Weapon));
+        assert_eq!(parse_class("level"), Some(Level));
         assert_eq!(parse_class("boss"), None);
         assert_eq!(parse_class("Hero"), None);
         assert_eq!(parse_class(""), None);
         assert!(Hero.is_character() && Npc.is_character() && Monster.is_character());
-        assert!(!Prop.is_character() && !Weapon.is_character());
+        assert!(!Prop.is_character() && !Weapon.is_character() && !Level.is_character());
         assert!(Hero.needs_skeleton() && Npc.needs_skeleton() && Monster.needs_skeleton());
-        assert!(!Prop.needs_skeleton() && !Weapon.needs_skeleton());
+        assert!(!Prop.needs_skeleton() && !Weapon.needs_skeleton() && !Level.needs_skeleton());
     }
 
     fn ceilings(b: &Budget) -> (usize, usize, u32, usize, usize) {
@@ -1264,6 +1271,10 @@ mod tests {
         assert_eq!(
             ceilings(&Budget::mobile_for(Weapon)),
             (2_000, 1_500, 512, 4, 16)
+        );
+        assert_eq!(
+            ceilings(&Budget::mobile_for(Level)),
+            (100_000, 65_535, 2048, 4, 256)
         );
     }
 
@@ -1372,5 +1383,42 @@ mod tests {
             "[class.monster]\nmax_tris_per_mesh = 18_000\n[class.monster]\nmax_bones = 64\n"
         )
         .is_err());
+        assert!(parse_budget_set("[[class.hero]]\nmax_bones = 100\n").is_err());
+        assert!(parse_budget_set("[class.hero]]\nmax_bones = 100\n").is_err());
+        assert!(parse_budget_set("[class.hero] extra\nmax_bones = 100\n").is_err());
+    }
+
+    #[test]
+    fn toml_crlf_empty_sections_and_zero_values() {
+        use AssetClass::*;
+        let set = parse_budget_set(
+            "\u{feff}schema = 1\r\n\
+             [class.weapon]\r\n\
+             max_bones = 0\r\n\
+             [class.level]\r\n\
+             max_tris_per_mesh = 75_000\r\n\
+             [class.prop]\r\n",
+        )
+        .unwrap();
+        assert_eq!(set.for_class(Some(Weapon)).max_bones, 0);
+        assert_eq!(set.for_class(Some(Level)).max_tris_per_mesh, 75_000);
+        assert_eq!(set.for_class(Some(Prop)), &Budget::mobile_for(Prop));
+    }
+
+    #[test]
+    fn sniff_jpeg_handles_dht_and_truncated_markers() {
+        // SOI + DHT + SOF2 (progressive, 64x32) + EOI.
+        let b = [
+            0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC2, 0x00, 0x0B, 0x08, 0x00,
+            0x20, 0x00, 0x40, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9,
+        ];
+        assert_eq!(jpeg_dims(&b), Some((64, 32)));
+        // Corrupt length < 2 and truncated fill bytes must return None without panicking.
+        assert_eq!(jpeg_dims(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]), None);
+        assert_eq!(jpeg_dims(&[0xFF, 0xD8, 0xFF, 0xFF, 0xFF]), None);
+        assert_eq!(
+            jpeg_dims(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x04, 0x00, 0x00]),
+            None
+        );
     }
 }

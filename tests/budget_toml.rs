@@ -570,3 +570,92 @@ fn game_budget_missing_and_malformed_fail_exit_2() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn game_budget_git_boundary_multi_file_isolation_and_print_budget_edge_cases() {
+    let tmp = TempDir::new("git_and_multi");
+    fs::write(tmp.path().join("budget.toml"), SAMPLE_GAME_BUDGET_TOML).expect("write outer budget");
+
+    // 1. Both `.git` directory and `.git` file (worktree) stop ancestor discovery.
+    for (name, is_file) in [("repo_dir", false), ("repo_wt", true)] {
+        let g = tmp.path().join(name);
+        fs::create_dir_all(&g).expect("create repo dir");
+        if is_file {
+            fs::write(g.join(".git"), "gitdir: /tmp/fake\n").expect("write .git file");
+        } else {
+            fs::create_dir_all(g.join(".git")).expect("create .git dir");
+        }
+        let glb = g.join("enemies/beast/beast.glb");
+        write_monster_glb(&glb, 18_001);
+        let out = run_rfcheck(
+            &["--json", "--class", "monster", glb.to_str().unwrap()],
+            None,
+        );
+        assert_eq!(out.status.code(), Some(0));
+        let r = parse_stdout_json(&out);
+        assert!(
+            warns_with_code(&r, "P_TRIS").is_empty(),
+            "must stop at .git ({name}) and use 20,000 default: {r}"
+        );
+    }
+
+    // 2. Directory where budget.toml is itself a subdirectory must fail exit 2.
+    let fake_game = tmp.path().join("dir_budget_subdir");
+    fs::create_dir_all(fake_game.join("budget.toml")).expect("create subdir named budget.toml");
+    let out = run_rfcheck(
+        &["--print-budget", "--budget", fake_game.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(2));
+
+    // 3. Multi-file invocation across two different games uses each file's own budget.toml.
+    let game_a = tmp.path().join("game_a");
+    let game_b = tmp.path().join("game_b");
+    fs::create_dir_all(&game_a).unwrap();
+    fs::create_dir_all(&game_b).unwrap();
+    fs::write(
+        game_a.join("budget.toml"),
+        "\u{feff}schema = 1\r\nmax_verts_per_mesh = 50_000\r\n[class.monster]\r\nmax_tris_per_mesh = 18_000\r\n[class.hero]\r\nmax_tris_per_mesh = 12_000\r\n",
+    )
+    .unwrap();
+    fs::write(
+        game_b.join("budget.toml"),
+        "schema = 1\n[class.monster]\nmax_tris_per_mesh = 22_000\n",
+    )
+    .unwrap();
+    let glb_a = game_a.join("m_a.glb");
+    let glb_b = game_b.join("m_b.glb");
+    write_monster_glb(&glb_a, 19_000);
+    write_monster_glb(&glb_b, 19_000);
+    let out = run_rfcheck(
+        &[
+            "--json",
+            "--class",
+            "monster",
+            glb_a.to_str().unwrap(),
+            glb_b.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid JSON line"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(warns_with_code(&lines[0], "P_TRIS").len(), 1);
+    assert!(warns_with_code(&lines[1], "P_TRIS").is_empty());
+
+    // 4. --print-budget generic (no --class) sees top-level override, and malformed discovered fails exit 2.
+    let out = run_rfcheck(&["--print-budget"], Some(&game_a));
+    assert_eq!(out.status.code(), Some(0));
+    let j = parse_stdout_json(&out);
+    assert_eq!(j["class"], json!("generic"));
+    assert_eq!(j["max_verts_per_mesh"], json!(50_000));
+
+    let bad_dir = tmp.path().join("bad_discovered");
+    fs::create_dir_all(&bad_dir).unwrap();
+    fs::write(bad_dir.join("budget.toml"), "schema = 99\n").unwrap();
+    let out = run_rfcheck(&["--print-budget", "--class", "hero"], Some(&bad_dir));
+    assert_eq!(out.status.code(), Some(2));
+}

@@ -85,7 +85,7 @@ fn mesh_has_mirrored_node(json: &Value, mesh_idx: usize) -> bool {
     let node_neg = |n: &Value| -> bool {
         if let Some(m) = n.get("matrix").and_then(Value::as_array) {
             if m.len() == 16 {
-                let g = |i: usize| m[i].as_f64().unwrap_or(0.0);
+                let g = |i: usize| m.get(i).and_then(Value::as_f64).unwrap_or(0.0);
                 // Column-major 4x4: upper-left 3x3 determinant.
                 let c0 = [g(0), g(1), g(2)];
                 let c1 = [g(4), g(5), g(6)];
@@ -95,9 +95,9 @@ fn mesh_has_mirrored_node(json: &Value, mesh_idx: usize) -> bool {
         }
         if let Some(s) = n.get("scale").and_then(Value::as_array) {
             if s.len() == 3 {
-                let prod = s[0].as_f64().unwrap_or(1.0)
-                    * s[1].as_f64().unwrap_or(1.0)
-                    * s[2].as_f64().unwrap_or(1.0);
+                let prod = s.first().and_then(Value::as_f64).unwrap_or(1.0)
+                    * s.get(1).and_then(Value::as_f64).unwrap_or(1.0)
+                    * s.get(2).and_then(Value::as_f64).unwrap_or(1.0);
                 return prod < 0.0;
             }
         }
@@ -114,10 +114,12 @@ fn mesh_has_mirrored_node(json: &Value, mesh_idx: usize) -> bool {
             if hops > nodes.len() {
                 break;
             }
-            if node_neg(&nodes[idx]) {
-                neg = !neg;
+            if let Some(nd) = nodes.get(idx) {
+                if node_neg(nd) {
+                    neg = !neg;
+                }
             }
-            cur = parent[idx];
+            cur = parent.get(idx).copied().flatten();
             hops += 1;
         }
         if neg {
@@ -165,9 +167,17 @@ impl ShellBuilder {
     }
 
     fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
+        let mut steps = 0usize;
+        while let Some(&p) = self.parent.get(x) {
+            if p == x || steps > self.parent.len() {
+                break;
+            }
+            let gp = self.parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = self.parent.get_mut(x) {
+                *slot = gp;
+            }
+            x = gp;
+            steps += 1;
         }
         x
     }
@@ -176,7 +186,9 @@ impl ShellBuilder {
         let ra = self.find(a);
         let rb = self.find(b);
         if ra != rb {
-            self.parent[ra] = rb;
+            if let Some(slot) = self.parent.get_mut(ra) {
+                *slot = rb;
+            }
         }
     }
 
@@ -207,15 +219,15 @@ impl ShellBuilder {
             origin: [f64; 3],
             tris: usize,
             vol6: f64,
-            edges: HashMap<(usize, usize), i32>,
+            edges: HashMap<(usize, usize), i64>,
         }
         let mut comps: HashMap<usize, Comp> = HashMap::new();
-        let n = self.tris.len();
-        for i in 0..n {
-            let w = self.tris[i].w;
-            let pa = self.tris[i].pa;
-            let pb = self.tris[i].pb;
-            let pc = self.tris[i].pc;
+        let tris = std::mem::take(&mut self.tris);
+        for tri in &tris {
+            let w = tri.w;
+            let pa = tri.pa;
+            let pb = tri.pb;
+            let pc = tri.pc;
             let root = self.find(w[0]);
             let comp = comps.entry(root).or_insert_with(|| Comp {
                 origin: pa,
@@ -451,7 +463,7 @@ pub fn check_mesh(json: &Value, bin: &[u8]) -> Vec<(&'static str, String)> {
                 }
             } else {
                 // TRIANGLE_STRIP (mode 5): odd triangles flip winding to match the strip.
-                for k in 0..n_idx - 2 {
+                for k in 0..n_idx.saturating_sub(2) {
                     if let (Some(a), Some(b), Some(c)) =
                         (read_idx(k), read_idx(k + 1), read_idx(k + 2))
                     {
@@ -584,7 +596,7 @@ fn min_tri_angle_deg(pa: [f64; 3], pb: [f64; 3], pc: [f64; 3]) -> f64 {
 
 struct HygieneEdge {
     count: usize,
-    bal: i32,
+    bal: i64,
     normals: [[f64; 3]; 2],
     mid_y: f64,
 }
@@ -658,9 +670,17 @@ impl HygieneBuilder {
     }
 
     fn find(&mut self, mut x: usize) -> usize {
-        while self.parent[x] != x {
-            self.parent[x] = self.parent[self.parent[x]];
-            x = self.parent[x];
+        let mut steps = 0usize;
+        while let Some(&p) = self.parent.get(x) {
+            if p == x || steps > self.parent.len() {
+                break;
+            }
+            let gp = self.parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = self.parent.get_mut(x) {
+                *slot = gp;
+            }
+            x = gp;
+            steps += 1;
         }
         x
     }
@@ -669,7 +689,9 @@ impl HygieneBuilder {
         let ra = self.find(a);
         let rb = self.find(b);
         if ra != rb {
-            self.parent[ra] = rb;
+            if let Some(slot) = self.parent.get_mut(ra) {
+                *slot = rb;
+            }
         }
     }
 
@@ -712,9 +734,9 @@ impl HygieneBuilder {
             let (u, pu) = verts[i];
             let (v, pv) = verts[j];
             let (ek, dir) = if u < v {
-                ((u, v), 1i32)
+                ((u, v), 1i64)
             } else {
-                ((v, u), -1i32)
+                ((v, u), -1i64)
             };
             let mid_y = 0.5 * (pu[1] + pv[1]);
             let entry = self.edges.entry(ek).or_insert(HygieneEdge {
@@ -723,8 +745,8 @@ impl HygieneBuilder {
                 normals: [[0.0; 3]; 2],
                 mid_y,
             });
-            if entry.count < 2 {
-                entry.normals[entry.count] = fnrm;
+            if let Some(slot) = entry.normals.get_mut(entry.count) {
+                *slot = fnrm;
             }
             entry.count += 1;
             entry.bal += dir;
@@ -778,9 +800,17 @@ impl UvPrimStats {
     }
 
     fn find(&mut self, mut x: usize) -> usize {
-        while self.uv_parent[x] != x {
-            self.uv_parent[x] = self.uv_parent[self.uv_parent[x]];
-            x = self.uv_parent[x];
+        let mut steps = 0usize;
+        while let Some(&p) = self.uv_parent.get(x) {
+            if p == x || steps > self.uv_parent.len() {
+                break;
+            }
+            let gp = self.uv_parent.get(p).copied().unwrap_or(p);
+            if let Some(slot) = self.uv_parent.get_mut(x) {
+                *slot = gp;
+            }
+            x = gp;
+            steps += 1;
         }
         x
     }
@@ -789,7 +819,9 @@ impl UvPrimStats {
         let ra = self.find(a);
         let rb = self.find(b);
         if ra != rb {
-            self.uv_parent[ra] = rb;
+            if let Some(slot) = self.uv_parent.get_mut(ra) {
+                *slot = rb;
+            }
         }
     }
 
@@ -848,8 +880,8 @@ impl UvPrimStats {
 
     fn chart_count(&mut self) -> usize {
         let mut roots: BTreeMap<usize, usize> = BTreeMap::new();
-        for i in 0..self.tri_uv_rep.len() {
-            let rep = self.tri_uv_rep[i];
+        let reps = std::mem::take(&mut self.tri_uv_rep);
+        for rep in reps {
             let r = self.find(rep);
             *roots.entry(r).or_insert(0) += 1;
         }
@@ -989,7 +1021,10 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
                         acc.get("max").and_then(Value::as_array),
                     ) {
                         if mn.len() >= 2 && mx.len() >= 2 {
-                            if let (Some(y0), Some(y1)) = (mn[1].as_f64(), mx[1].as_f64()) {
+                            if let (Some(y0), Some(y1)) = (
+                                mn.get(1).and_then(Value::as_f64),
+                                mx.get(1).and_then(Value::as_f64),
+                            ) {
                                 scene_min_y = scene_min_y.min(y0);
                                 scene_max_y = scene_max_y.max(y1);
                             }
@@ -1113,7 +1148,7 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
                     k += 3;
                 }
             } else {
-                for k in 0..n_idx - 2 {
+                for k in 0..n_idx.saturating_sub(2) {
                     if let (Some(a), Some(b), Some(c)) =
                         (read_idx(k), read_idx(k + 1), read_idx(k + 2))
                     {
@@ -1136,9 +1171,20 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
                     let mut spread = 1.0f64;
                     if us.ratios.len() >= 50 {
                         us.ratios.sort_by(|a, b| a.total_cmp(b));
-                        let p5 = us.ratios[(us.ratios.len() * 5) / 100].max(1e-12);
-                        let p95 =
-                            us.ratios[((us.ratios.len() * 95) / 100).min(us.ratios.len() - 1)];
+                        let p5 = us
+                            .ratios
+                            .get((us.ratios.len() * 5) / 100)
+                            .copied()
+                            .unwrap_or(1e-12)
+                            .max(1e-12);
+                        let p95 = us
+                            .ratios
+                            .get(
+                                ((us.ratios.len() * 95) / 100)
+                                    .min(us.ratios.len().saturating_sub(1)),
+                            )
+                            .copied()
+                            .unwrap_or(p5);
                         spread = p95 / p5;
                     }
                     let charts = us.chart_count();
@@ -1203,7 +1249,16 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
         } else {
             hb.max_y
         };
-        let height = (eff_max_y - eff_min_y).max(0.0);
+        let height = if eff_min_y.is_finite() && eff_max_y.is_finite() {
+            let d = eff_max_y - eff_min_y;
+            if d.is_finite() {
+                d.max(0.0)
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
         let width_x = (hb.max_x - hb.min_x).max(0.0);
         let depth_z = (hb.max_z - hb.min_z).max(0.0);
         let is_humanoid = height > 0.3 && height > 1.2 * depth_z && height > 0.8 * width_x;
@@ -1211,12 +1266,9 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
         let neck_hi = eff_min_y + 0.87 * height;
 
         if is_humanoid {
-            for (i, &is_s) in hb.tri_is_sliver.iter().enumerate() {
-                if is_s {
-                    let cy = hb.tri_centers_y[i];
-                    if cy >= neck_lo && cy <= neck_hi {
-                        hb.neck_sliver_tris += 1;
-                    }
+            for (&is_s, &cy) in hb.tri_is_sliver.iter().zip(&hb.tri_centers_y) {
+                if is_s && cy >= neck_lo && cy <= neck_hi {
+                    hb.neck_sliver_tris += 1;
                 }
             }
         }
@@ -1225,8 +1277,8 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
         let mut id_to_key: Vec<[i64; 3]> = vec![[0; 3]; hb.parent.len()];
         if meshes.len() > 1 {
             for (&k, &id) in &hb.welded {
-                if id < id_to_key.len() {
-                    id_to_key[id] = k;
+                if let Some(slot) = id_to_key.get_mut(id) {
+                    *slot = k;
                 }
             }
         }
@@ -1242,10 +1294,12 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
         for (&(u, v), edge) in &hb.edges {
             if edge.count == 1 {
                 let stitched_by_sibling = if meshes.len() > 1 {
-                    let ku = id_to_key[u];
-                    let kv = id_to_key[v];
-                    let gk = if ku < kv { (ku, kv) } else { (kv, ku) };
-                    global_edge_counts.get(&gk).copied().unwrap_or(1) >= 2
+                    if let (Some(&ku), Some(&kv)) = (id_to_key.get(u), id_to_key.get(v)) {
+                        let gk = if ku < kv { (ku, kv) } else { (kv, ku) };
+                        global_edge_counts.get(&gk).copied().unwrap_or(1) >= 2
+                    } else {
+                        false
+                    }
                 } else {
                     false
                 };
@@ -1299,7 +1353,8 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
 
         // Open edges on mostly-closed meshes (ignore tiny <12-tri test snippets and
         // intentional open cards/sheets/planes where >25% of edges are boundary).
-        let mostly_closed = hb.valid_tris >= 12 && total_edges > 0 && open_edges * 4 <= total_edges;
+        let mostly_closed =
+            hb.valid_tris >= 12 && total_edges > 0 && open_edges.saturating_mul(4) <= total_edges;
         if !open_sheet_name && mostly_closed && open_edges > 0 {
             out.push((
                 "M_OPEN_EDGE",
@@ -1323,9 +1378,10 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
         // Connected-component speck check (< 0.5% of total area on multi-island meshes).
         let mut comp_area: BTreeMap<usize, (f64, usize)> = BTreeMap::new();
         let mut total_area = 0.0f64;
-        for i in 0..hb.tri_comp_root.len() {
-            let root = hb.find(hb.tri_comp_root[i]);
-            let a = hb.tri_area[i];
+        let comp_roots = std::mem::take(&mut hb.tri_comp_root);
+        let tri_areas = std::mem::take(&mut hb.tri_area);
+        for (root_v, a) in comp_roots.into_iter().zip(tri_areas) {
+            let root = hb.find(root_v);
             total_area += a;
             let entry = comp_area.entry(root).or_insert((0.0, 0));
             entry.0 += a;
@@ -2207,5 +2263,183 @@ mod tests {
             "planted shredded chest embroidery UVs must hard-fail M_UV_SHRED, got {:?}",
             strict_codes(&glb)
         );
+    }
+
+    #[test]
+    fn zero_area_collinear_only_mesh_reports_degenerate_without_panic() {
+        let pos = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        let glb = build_uv_mesh_glb("CollinearOnly", &pos, None, &[0, 1, 2]);
+        assert_eq!(warn_codes(&glb), vec!["M_DEGENERATE_TRI"]);
+        assert!(strict_codes(&glb).contains(&"M_DEGENERATE_TRI"));
+    }
+
+    #[test]
+    fn all_zero_placeholder_mesh_skips_hygiene() {
+        let pos = [[0.0, 0.0, 0.0]; 4];
+        let glb = build_uv_mesh_glb("Placeholder", &pos, None, &[0, 1, 2, 1, 2, 3]);
+        assert!(warn_codes(&glb).is_empty(), "{:?}", warn_codes(&glb));
+    }
+
+    #[test]
+    fn sliver_eight_degree_boundary() {
+        let make_fan = |tip_y: f32| {
+            let mut pos = vec![[0.0, 0.0, 0.0]];
+            for i in 0..=4 {
+                pos.push([1.0, tip_y * (i as f32), 0.0]);
+            }
+            let mut idx = Vec::new();
+            for i in 0..4u16 {
+                idx.extend_from_slice(&[0, 1 + i, 2 + i]);
+            }
+            build_uv_mesh_glb("AngleBoundary", &pos, None, &idx)
+        };
+        // atan(0.12) ~= 6.84 deg (< 8 deg) -> flags M_SLIVER.
+        assert!(warn_codes(&make_fan(0.12)).contains(&"M_SLIVER"));
+        // atan(0.16) ~= 9.09 deg (>= 8 deg) -> does not flag M_SLIVER.
+        assert!(!warn_codes(&make_fan(0.16)).contains(&"M_SLIVER"));
+    }
+
+    #[test]
+    fn multi_mesh_watertight_neck_seam_skips_false_neck_crack() {
+        // Split a 1.75m closed humanoid at ring 11 (~79% H = neck band) across two meshes
+        // sharing exact coincident seam vertices: global edge welding must keep it clean.
+        let segs = 16usize;
+        let rings = 14usize;
+        let mut pos_bot: Vec<[f32; 3]> = Vec::new();
+        let mut idx_bot: Vec<u16> = Vec::new();
+        let mut pos_top: Vec<[f32; 3]> = Vec::new();
+        let mut idx_top: Vec<u16> = Vec::new();
+        let ring_pt = |r: usize, s: usize| -> [f32; 3] {
+            let t = (r as f32) / (rings as f32);
+            let y = 0.02 + t * 1.71;
+            let rad = if (0.75..=0.85).contains(&t) {
+                0.06
+            } else {
+                0.14
+            };
+            let a = 2.0 * std::f32::consts::PI * (s as f32) / (segs as f32);
+            [rad * a.cos(), y, rad * a.sin()]
+        };
+        // Bottom mesh: rings 0..=11
+        pos_bot.push([0.0, 0.0, 0.0]);
+        for r in 0..=11 {
+            for s in 0..segs {
+                pos_bot.push(ring_pt(r, s));
+            }
+        }
+        for s in 0..segs {
+            idx_bot.extend_from_slice(&[0, (1 + s) as u16, (1 + (s + 1) % segs) as u16]);
+        }
+        for r in 0..11 {
+            let row0 = 1 + r * segs;
+            let row1 = 1 + (r + 1) * segs;
+            for s in 0..segs {
+                let s1 = (s + 1) % segs;
+                idx_bot.extend_from_slice(&[
+                    (row0 + s) as u16,
+                    (row1 + s1) as u16,
+                    (row0 + s1) as u16,
+                    (row0 + s) as u16,
+                    (row1 + s) as u16,
+                    (row1 + s1) as u16,
+                ]);
+            }
+        }
+        // Top mesh: rings 11..=14 + top center
+        for r in 11..=rings {
+            for s in 0..segs {
+                pos_top.push(ring_pt(r, s));
+            }
+        }
+        let top_c = pos_top.len() as u16;
+        pos_top.push([0.0, 1.75, 0.0]);
+        for r in 0..(rings - 11) {
+            let row0 = r * segs;
+            let row1 = (r + 1) * segs;
+            for s in 0..segs {
+                let s1 = (s + 1) % segs;
+                idx_top.extend_from_slice(&[
+                    (row0 + s) as u16,
+                    (row1 + s1) as u16,
+                    (row0 + s1) as u16,
+                    (row0 + s) as u16,
+                    (row1 + s) as u16,
+                    (row1 + s1) as u16,
+                ]);
+            }
+        }
+        let last = (rings - 11) * segs;
+        for s in 0..segs {
+            idx_top.extend_from_slice(&[(last + s) as u16, top_c, (last + (s + 1) % segs) as u16]);
+        }
+
+        let mut bin = Vec::new();
+        for p in pos_bot.iter().chain(&pos_top) {
+            for &x in p {
+                bin.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        let bot_pos_len = pos_bot.len() * 12;
+        let top_pos_off = bot_pos_len;
+        let top_pos_len = pos_top.len() * 12;
+        let bot_idx_off = bin.len();
+        for &i in &idx_bot {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let bot_idx_len = bin.len() - bot_idx_off;
+        let top_idx_off = bin.len();
+        for &i in &idx_top {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let top_idx_len = bin.len() - top_idx_off;
+        let doc = json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0, 1]}],
+            "nodes": [
+                {"name": "Hero_Body", "mesh": 0},
+                {"name": "Hero_Upper", "mesh": 1},
+            ],
+            "meshes": [
+                {"name": "Hero_Body", "primitives": [{"attributes": {"POSITION": 0}, "indices": 2}]},
+                {"name": "Hero_Upper", "primitives": [{"attributes": {"POSITION": 1}, "indices": 3}]},
+            ],
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": bot_pos_len},
+                {"buffer": 0, "byteOffset": top_pos_off, "byteLength": top_pos_len},
+                {"buffer": 0, "byteOffset": bot_idx_off, "byteLength": bot_idx_len},
+                {"buffer": 0, "byteOffset": top_idx_off, "byteLength": top_idx_len},
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": pos_bot.len(), "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": pos_top.len(), "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5123, "count": idx_bot.len(), "type": "SCALAR"},
+                {"bufferView": 3, "componentType": 5123, "count": idx_top.len(), "type": "SCALAR"},
+            ],
+        });
+        let glb = pack_bin(&doc, &bin);
+        let w = warn_codes(&glb);
+        assert!(!w.contains(&"M_OPEN_EDGE"), "split seam false alarm: {w:?}");
+        assert!(
+            !w.contains(&"M_NECK_CRACK"),
+            "split seam false alarm: {w:?}"
+        );
+    }
+
+    #[test]
+    fn non_manifold_four_faces_and_non_finite_or_huge_positions_do_not_panic() {
+        let (mut pos, _, mut idx) = unit_cube(false);
+        let t1 = pos.len() as u16;
+        pos.push([0.5, 0.5, 2.0]);
+        let t2 = pos.len() as u16;
+        pos.push([0.5, -0.5, 2.0]);
+        // Two extra fins on edge (0, 1) -> 4 faces sharing one edge, plus a huge & NaN tri.
+        pos.push([f32::NAN, 0.0, 0.0]);
+        pos.push([1e30, 0.0, 0.0]);
+        pos.push([1e30, 1e30, 0.0]);
+        idx.extend_from_slice(&[0, 1, t1, 0, 1, t2, 0, 1, t2 + 1, t2 + 1, t2 + 2, t2 + 3]);
+        let glb = build_uv_mesh_glb("NonManifoldExtreme", &pos, None, &idx);
+        assert!(warn_codes(&glb).contains(&"M_NON_MANIFOLD"));
+        assert!(strict_codes(&glb).contains(&"M_NON_MANIFOLD"));
     }
 }

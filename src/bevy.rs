@@ -90,7 +90,7 @@ fn sniff_codec(b: &[u8]) -> Option<&'static str> {
         Some("jpeg")
     } else if b.starts_with(b"\xabKTX 20\xbb\r\n\x1a\n") {
         Some("ktx2")
-    } else if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
+    } else if b.get(0..4) == Some(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
         Some("webp")
     } else if b.starts_with(b"DDS ") {
         Some("dds")
@@ -104,7 +104,10 @@ fn sniff_codec(b: &[u8]) -> Option<&'static str> {
 /// Codec of a relative image path, by extension (Bevy picks the loader
 /// by extension for external files).
 fn codec_of_path(uri: &str) -> Option<&'static str> {
-    let ext = uri.rsplit('.').next()?.to_ascii_lowercase();
+    let ext = std::path::Path::new(uri)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
     match ext.as_str() {
         "png" => Some("png"),
         "jpg" | "jpeg" => Some("jpeg"),
@@ -216,23 +219,28 @@ fn check_cycles(json: &Value, out: &mut Vec<(&'static str, String)>) {
         let mut stack: Vec<(usize, usize)> = vec![(start, 0)];
         state[start] = 1;
         while let Some(&mut (v, ref mut k)) = stack.last_mut() {
-            let kids = arr(&nodes[v], "children");
-            if *k >= kids.len() {
-                state[v] = 2;
+            let Some(node) = nodes.get(v) else {
                 stack.pop();
                 continue;
-            }
-            let c = kids[*k].clone();
-            *k += 1;
-            let Some(c) = as_idx(&c).filter(|c| *c < n) else {
+            };
+            let kids = arr(node, "children");
+            let Some(c_val) = kids.get(*k) else {
+                if let Some(st) = state.get_mut(v) {
+                    *st = 2;
+                }
+                stack.pop();
                 continue;
             };
-            match state[c] {
-                0 => {
+            *k += 1;
+            let Some(c) = as_idx(c_val).filter(|c| *c < n) else {
+                continue;
+            };
+            match state.get(c).copied() {
+                Some(0) => {
                     state[c] = 1;
                     stack.push((c, 0));
                 }
-                1 if reported.insert(c) => {
+                Some(1) if reported.insert(c) => {
                     out.push((
                         "B_NODE_CYCLE",
                         format!(
@@ -383,9 +391,11 @@ fn scene_paths(json: &Value) -> BTreeMap<usize, Vec<String>> {
                     continue;
                 }
                 path.push(bevy_name(nodes, v));
-                for c in arr(&nodes[v], "children").iter().filter_map(as_idx) {
-                    if c < nodes.len() && !seen.contains(&c) {
-                        stack.push((c, path.clone()));
+                if let Some(node) = nodes.get(v) {
+                    for c in arr(node, "children").iter().filter_map(as_idx) {
+                        if c < nodes.len() && !seen.contains(&c) {
+                            stack.push((c, path.clone()));
+                        }
                     }
                 }
                 paths.insert(v, path);
@@ -442,7 +452,9 @@ fn check_anims(json: &Value, out: &mut Vec<(&'static str, String)>) {
     }
     let mut by_path: BTreeMap<&[String], Vec<usize>> = BTreeMap::new();
     for t in &animated {
-        by_path.entry(paths[t].as_slice()).or_default().push(*t);
+        if let Some(path) = paths.get(t) {
+            by_path.entry(path.as_slice()).or_default().push(*t);
+        }
     }
     for (path, ids) in by_path {
         if ids.len() > 1 {
