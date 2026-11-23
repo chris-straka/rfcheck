@@ -144,9 +144,26 @@ fn chunk<'a>(
 /// (padding bytes may follow it, per spec).
 pub fn write(json: &[u8], bin: &[u8]) -> Result<Vec<u8>, Error> {
     let pad = |n: usize| (4 - n % 4) % 4;
-    let json_len = json.len() + pad(json.len());
-    let bin_len = bin.len() + pad(bin.len());
-    let total = 12 + 8 + json_len + if bin.is_empty() { 0 } else { 8 + bin_len };
+    let total = json
+        .len()
+        .checked_add(pad(json.len()))
+        .and_then(|json_len| {
+            let (bin_len, bin_part) = if bin.is_empty() {
+                (0usize, 0usize)
+            } else {
+                let bl = bin.len().checked_add(pad(bin.len()))?;
+                (bl, 8usize.checked_add(bl)?)
+            };
+            20usize
+                .checked_add(json_len)
+                .and_then(|t| t.checked_add(bin_part))
+                .map(|t| (json_len, bin_len, t))
+        })
+        .ok_or_else(|| Error {
+            kind: ErrorKind::TooLarge,
+            detail: "GLB exceeds addressable container size".to_string(),
+        })?;
+    let (json_len, bin_len, total) = total;
     let Ok(total32) = u32::try_from(total) else {
         return fail(
             ErrorKind::TooLarge,

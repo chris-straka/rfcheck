@@ -387,7 +387,7 @@ fn parse_toml_budget(text: &str) -> Result<FileBudget, String> {
             let inner = line
                 .strip_suffix(']')
                 .ok_or_else(|| format!("{tag}: malformed [section] (missing ']')"))?;
-            let inner = inner[1..].trim();
+            let inner = inner.strip_prefix('[').unwrap_or(inner).trim();
             let cn = inner.strip_prefix("class.").ok_or_else(|| {
                 format!("{tag}: [{inner}] unsupported (only [class.X], X in {CLASS_NAMES})")
             })?;

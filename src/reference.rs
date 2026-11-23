@@ -713,6 +713,9 @@ fn check_reference_folds(cand: &[Tri], ref_tris: &[Tri], out: &mut Vec<(&'static
 /// 1D squared Euclidean distance transform (Felzenszwalb-Huttenlocher, O(n)).
 fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
     let n = f.len();
+    if n == 0 {
+        return;
+    }
     let mut k = 0usize;
     v[0] = 0;
     z[0] = f64::NEG_INFINITY;
@@ -745,6 +748,9 @@ fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
 
 /// 2D exact Euclidean distance transform from `true` pixels in `mask` (w x h).
 fn distance_transform_2d(mask: &[bool], w: usize, h: usize) -> Vec<f64> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     const INF: f64 = 1e12;
     let mut tmp = vec![INF; w * h];
     let mut f = vec![0.0f64; w.max(h)];
@@ -1161,6 +1167,36 @@ mod tests {
         assert!(
             r.diags.iter().any(|d| d.code == "M_FOLD"),
             "planted >35 deg fold must trigger M_FOLD, got: {:?}",
+            r.diags
+                .iter()
+                .map(|d| (d.code, &d.detail))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn edt_1d_and_dt2d_handle_zero_length_without_panicking() {
+        let mut out = [];
+        let mut v = [];
+        let mut z = [0.0f64];
+        edt_1d(&[], &mut out, &mut v, &mut z);
+        assert!(distance_transform_2d(&[], 0, 0).is_empty());
+        assert!(distance_transform_2d(&[], 0, 4).is_empty());
+        assert!(distance_transform_2d(&[], 4, 0).is_empty());
+    }
+
+    #[test]
+    fn corrupt_reference_glb_reports_r_io_without_panicking() {
+        let cand_glb = build_head_sphere(false, false);
+        let opts = checks::CheckOpts {
+            strict_mesh: true,
+            reference: Some(b"not a glb"),
+            ..Default::default()
+        };
+        let r = checks::check_glb_with_opts(&cand_glb, None, Some(AssetClass::Prop), &opts);
+        assert!(
+            r.diags.iter().any(|d| d.code == "R_IO"),
+            "corrupt reference GLB must report R_IO, got: {:?}",
             r.diags
                 .iter()
                 .map(|d| (d.code, &d.detail))
