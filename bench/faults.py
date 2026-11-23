@@ -37,7 +37,8 @@ CLI = os.path.join(os.environ.get("CARGO_TARGET_DIR") or os.path.join(ROOT, "tar
 
 
 def read(path):
-    b = open(path, "rb").read()
+    with open(path, "rb") as fh:
+        b = fh.read()
     jl = struct.unpack("<I", b[12:16])[0]
     j = json.loads(b[20 : 20 + jl])
     o = 20 + jl
@@ -192,8 +193,8 @@ def build_clean_rigged_glb(path, kind="humanoid"):
             acc[2] += fn[2]
     for p in pos:
         v = n_by_pos[pk(p)]
-        l = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
-        nrm.append((v[0] / l, v[1] / l, v[2] / l))
+        mag = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
+        nrm.append((v[0] / mag, v[1] / mag, v[2] / mag))
 
     # Fix cylinder seam triangles by duplicating the s=0 column at u=0.95
     seam_map = {}
@@ -595,8 +596,6 @@ def f_speck(j, b):
     p = largest_indexed_prim(j)
     if not p:
         return False
-    pos_acc = p["attributes"]["POSITION"]
-    pos = _read_pos(j, b, pos_acc)
     # Build a separate mesh primitive or extend POSITION/attributes cleanly with a 2nd unskinned mesh
     speck_v = [(3.0, 3.0, 3.0), (3.004, 3.0, 3.0), (3.0, 3.004, 3.0), (3.0, 3.0, 3.004)]
     speck_i = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]
@@ -647,7 +646,6 @@ def f_neck_crack(j, b):
         return False
     pos = _read_pos(j, b, p["attributes"]["POSITION"])
     ys = [v[1] for v in pos]
-    xs = [v[0] for v in pos]
     zs = [v[2] for v in pos]
     h = max(ys) - min(ys)
     if h <= 0.3 or h <= 1.2 * (max(zs) - min(zs)):
@@ -813,7 +811,7 @@ def check(path, reference=None):
             for key in ("diags", "findings", "warns"):
                 for f in it.get(key, []):
                     codes.append(f.get("code"))
-    except Exception:
+    except (json.JSONDecodeError, ValueError):
         codes = [
             line.split()[0] for line in p.stdout.splitlines()
             if line and line.split()[0][:2] in ("D_", "R_", "W_", "X_", "M_", "B_", "L_", "P_")
@@ -886,11 +884,12 @@ def main():
     }
     with open(os.path.join(out, "summary.json"), "w") as fh:
         json.dump(summary, fh, indent=1)
+    median_str = f"{summary['median_ms']:.0f} ms" if summary["median_ms"] is not None else "n/a"
     L = [
         f"# rfcheck fault-injection bench `{a.tag}`",
         "",
         f"{len(files)} clean GLBs (humanoid, animal, decimated-character + optional corpus); "
-        f"false alarms on them: {len(clean_alarms)}; median check {summary['median_ms']:.0f} ms.",
+        f"false alarms on them: {len(clean_alarms)}; median check {median_str}.",
         "",
         "| injected fault | detected |",
         "|---|---|",

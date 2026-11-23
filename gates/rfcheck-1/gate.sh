@@ -48,8 +48,11 @@ TAB
 
 echo "== the pin"
 python3 - glbkit/compat/bevy/Cargo.toml > "$T/pin.out" <<'PY'
-import re, sys
-s = open(sys.argv[1]).read()
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    s = fh.read()
 m = re.search(r'^bevy\s*=\s*\{([^}]*)\}', s, re.M)
 if not m:
     print("no bevy = { ... } line"); sys.exit(1)
