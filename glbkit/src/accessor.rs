@@ -229,7 +229,8 @@ impl Layout {
             return (i < self.count && c < self.width).then_some(Raw::Int(0));
         }
         let o = self.offset(i, c)?;
-        let b = bin.get(o..o + self.component.size())?;
+        let end = o.checked_add(self.component.size())?;
+        let b = bin.get(o..end)?;
         Some(match self.component {
             Component::I8 => Raw::Int(i64::from(b[0] as i8)),
             Component::U8 => Raw::Int(i64::from(b[0])),
@@ -289,7 +290,10 @@ impl Layout {
         let Some(o) = self.offset(i, c) else {
             return false;
         };
-        let Some(dst) = bin.get_mut(o..o + self.component.size()) else {
+        let Some(end) = o.checked_add(self.component.size()) else {
+            return false;
+        };
+        let Some(dst) = bin.get_mut(o..end) else {
             return false;
         };
         if self.component == Component::F32 {
@@ -518,5 +522,50 @@ mod tests {
         let mut bin = vec![1, 2, 3];
         assert_eq!(append_aligned(&mut bin, &[9, 9]), 4);
         assert_eq!(bin, [1, 2, 3, 0, 9, 9]);
+    }
+
+    #[test]
+    fn overflow_and_non_finite_writes_do_not_panic() {
+        // Zero-count accessor whose byteOffset exceeds bufferView must fail PastView.
+        let mut d = desc("VEC3", 5126, 0, packed(12));
+        d.byte_offset = 16;
+        assert_eq!(
+            Layout::resolve(&d, 12).unwrap_err(),
+            LayoutError::PastView {
+                end: 16,
+                view_end: 12,
+            }
+        );
+
+        // Stride*count overflow when count > 1.
+        let view = Some(View {
+            byte_length: 128,
+            byte_stride: Some(usize::MAX / 2),
+            ..View::default()
+        });
+        assert_eq!(
+            Layout::resolve(&desc("VEC3", 5126, 4, view), 128).unwrap_err(),
+            LayoutError::Overflow
+        );
+
+        // Non-finite writes and manual out-of-range offsets must safely return false / None.
+        let mut bin = [0u8; 4];
+        let l = Layout::resolve(&desc("SCALAR", 5126, 1, packed(4)), 4).unwrap();
+        assert!(!l.write_f64(&mut bin, 0, 0, f64::NAN));
+        assert!(!l.write_f64(&mut bin, 0, 0, f64::INFINITY));
+        assert_eq!(bin, [0u8; 4]);
+
+        let bad_manual = Layout {
+            base: usize::MAX - 1,
+            stride: 4,
+            count: 1,
+            component: Component::F32,
+            width: 1,
+            normalized: false,
+            zero: false,
+            view: Some(0),
+        };
+        assert_eq!(bad_manual.read_f64(&bin, 0, 0), None);
+        assert!(!bad_manual.write_f64(&mut bin, 0, 0, 1.0));
     }
 }

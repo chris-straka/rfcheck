@@ -72,6 +72,12 @@ pub fn parse(bytes: &[u8]) -> Result<Container<'_>, Error> {
         );
     }
     let total = read_u32(bytes, 8).unwrap_or(0) as usize;
+    if total < 12 {
+        return fail(
+            ErrorKind::Truncated,
+            format!("declared length {total} is smaller than 12-byte header"),
+        );
+    }
     if total > bytes.len() {
         return fail(
             ErrorKind::Truncated,
@@ -266,5 +272,25 @@ mod tests {
         let mut glb = write(b"{}", &[5; 4]).unwrap();
         glb.extend_from_slice(b"junk");
         assert_eq!(parse(&glb).unwrap().bin, &[5; 4]);
+    }
+
+    #[test]
+    fn declared_length_below_header_and_partial_chunk_headers_are_truncated() {
+        let mut glb = write(b"{}", &[1, 2, 3, 4]).unwrap();
+        // Declared total length smaller than the 12-byte GLB header.
+        glb[8..12].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(kind(&glb), ErrorKind::Truncated);
+
+        // Exact 12-byte header with no JSON chunk is missing JSON.
+        let mut hdr_only = write(b"{}", &[]).unwrap();
+        hdr_only[8..12].copy_from_slice(&12u32.to_le_bytes());
+        assert_eq!(kind(&hdr_only), ErrorKind::Json);
+
+        // Partial 4-byte chunk header trailing the JSON chunk inside declared length.
+        let mut partial_bin = write(b"{}", &[]).unwrap();
+        partial_bin.extend_from_slice(&4u32.to_le_bytes());
+        let total = partial_bin.len() as u32;
+        partial_bin[8..12].copy_from_slice(&total.to_le_bytes());
+        assert_eq!(kind(&partial_bin), ErrorKind::Truncated);
     }
 }
