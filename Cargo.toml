@@ -3,7 +3,7 @@ name = "rfcheck"
 version = "0.6.0"
 edition = "2021"
 license = "MIT"
-description = "Rig-contract checker for game-bound GLBs (rigforge pipeline)"
+description = "Rig-contract checker for game-bound GLBs (Blender rig pipeline)"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

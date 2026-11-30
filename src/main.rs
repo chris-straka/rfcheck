@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! rfcheck: rig-contract checker for game-bound GLBs.
 //!
-//! Blender (rigforge) makes the GLBs; rfcheck verifies them:
+//! Blender makes the GLBs; rfcheck verifies them:
 //! container parses, DEF-only skeleton, animations target DEF joints,
 //! and Bevy 0.20's glTF loader takes the file whole. See README.md.
 
@@ -28,7 +28,7 @@ fn print_help() {
          \x20             [--] file.glb ...\n\
          \x20      rfcheck --print-budget [--class name] [--budget path]\n\
          \n\
-         Check each GLB against the rigforge export contract and print\n\
+         Check each GLB against the game rig export contract and print\n\
          one `CODE path: detail` line per finding (OK line when clean).\n\
          Exit 0 = clean, 1 = contract failures, 2 = usage/environment error.\n\
          --mobile checks mobile perf budgets too (P_* warnings, never fail).\n\

@@ -1,6 +1,6 @@
 # rfcheck
 
-Rig-contract checker for game-bound GLBs. Blender (rigforge) makes the
+Rig-contract checker for game-bound GLBs. Blender makes the
 GLBs; rfcheck verifies them — no Blender needed, so it runs in CI, in
 tests, and against any rigger's output (hello, bake-off). The games are
 Bevy 0.20, so it also checks what Bevy's glTF loader needs (`B_*`), a game's
