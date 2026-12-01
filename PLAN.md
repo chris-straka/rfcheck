@@ -35,7 +35,7 @@ It runs in `gk validate assets` for every game's exports, and as step 5 of motio
   - retopo cuts with 497 and 687 open edges (retopo `docs/log.md:41-45`),
   - clean copies of fur with 29 holes (meshkit `docs/log.md`, Turn 4),
   - 3-vertex specks counted as islands (retopo Round 1).
-- **The triangle budget is only a warning** (`P_TRIS`), so the creature route counts triangles itself (MONSTERS.md gate). The monster cap is 20k (`src/budget.rs:148`), but the route budgets 18k (motion `tripo_rig.py:61`): two sources for one number.
+- **The triangle budget is only a warning** (`P_TRIS`), so the creature route counts triangles itself. The monster cap is 20k (`src/budget.rs:148`), but the route budgets 18k (motion `tripo_rig.py:61`): two sources for one number.
 
 ## Code health
 
