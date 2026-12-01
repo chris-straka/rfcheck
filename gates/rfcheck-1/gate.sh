@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gate for rfcheck-1 (game-tools docs/plans/rfcheck.md): rfcheck's Bevy layer (B_*, L_*) moved
+# Gate for rfcheck-1 (PLAN.md): rfcheck's Bevy layer (B_*, L_*) moved
 # to the games' Bevy 0.20.0 and proven against its glTF loader.
 #  - glbkit/compat/bevy pins bevy =0.20.0 with the games' features (HLH's bevy/Cargo.toml:
 #    default-features off; std, 2d, 3d, ui, ktx2, zstd_rust; no jpeg);
