@@ -25,6 +25,11 @@ when clean. Exit 0 = clean, 1 = contract failures, 2 = usage/IO error
 animation tool had, now retired).
 Budget (`P_*`) findings are warnings: they print like findings but
 never fail, so exit stays 0 unless a contract layer also fires.
+When any of `P_VERTS`, `P_TRIS`, `P_TEX_SIZE`, `P_INFLUENCES` or
+`P_BONES` fired, the closing line reads
+`OVER BUDGET path: summary (N over budget)` instead of `OK`; convention
+warnings alone keep `OK`. `--json` is unchanged (`ok` means no contract
+failure; read `warns` for budgets).
 
 GLB parsing and the shared rig rules live in [`glbkit/`](glbkit/README.md),
 a zero-dependency crate that meshweights and wrapforge also use.

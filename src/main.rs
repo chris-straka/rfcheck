@@ -29,7 +29,9 @@ fn print_help() {
          \x20      rfcheck --print-budget [--class name] [--budget path]\n\
          \n\
          Check each GLB against the game rig export contract and print\n\
-         one `CODE path: detail` line per finding (OK line when clean).\n\
+         one `CODE path: detail` line per finding, then `OK path: summary`\n\
+         when clean or `OVER BUDGET path: summary` when a P_VERTS/P_TRIS/\n\
+         P_TEX_SIZE/P_INFLUENCES/P_BONES number is over (still exit 0).\n\
          Exit 0 = clean, 1 = contract failures, 2 = usage/environment error.\n\
          --mobile checks mobile perf budgets too (P_* warnings, never fail).\n\
          --budget path overrides budget keys via a budget.toml/JSON file or\n\
@@ -236,7 +238,7 @@ fn main() -> ExitCode {
             for w in report.warnings() {
                 println!("{} {}: {}", w.code, path.display(), w.detail);
             }
-            println!("OK {}: {}", path.display(), report.summary);
+            println!("{}", report.closing_line(path));
         } else {
             for d in &report.diags {
                 println!("{} {}: {}", d.code, path.display(), d.detail);

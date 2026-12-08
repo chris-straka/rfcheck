@@ -27,6 +27,12 @@ pub struct Diag {
     pub detail: String,
 }
 
+/// Budget warnings that mean a measured number exceeds the class budget.
+/// The other `P_*` codes (P_TEX_NORMAL, P_PIECE_BONES, P_WEAPON_SKIN,
+/// P_SOCKET, P_LOD_TRIS) are conventions with no budget number behind them.
+pub const OVER_BUDGET_CODES: &[&str] =
+    &["P_VERTS", "P_TRIS", "P_TEX_SIZE", "P_INFLUENCES", "P_BONES"];
+
 pub struct Report {
     pub diags: Vec<Diag>,
     /// Budget (P_*) warnings. None when no budget was requested, in
@@ -60,6 +66,28 @@ impl Report {
 
     pub fn warnings(&self) -> &[Diag] {
         self.warns.as_deref().unwrap_or(&[])
+    }
+
+    /// How many warnings say a number is over its budget (`OVER_BUDGET_CODES`).
+    pub fn over_budget(&self) -> usize {
+        self.warnings()
+            .iter()
+            .filter(|w| OVER_BUDGET_CODES.contains(&w.code))
+            .count()
+    }
+
+    /// Closing text line for a file with no contract failures. `OK` only when
+    /// nothing is over budget; otherwise `OVER BUDGET`, so a warn-only run
+    /// (exit 0) never reads as a pass. Convention and `M_*` warnings keep `OK`.
+    pub fn closing_line(&self, path: &std::path::Path) -> String {
+        match self.over_budget() {
+            0 => format!("OK {}: {}", path.display(), self.summary),
+            n => format!(
+                "OVER BUDGET {}: {} ({n} over budget)",
+                path.display(),
+                self.summary
+            ),
+        }
     }
 
     pub fn to_json(&self, path: &std::path::Path) -> String {
@@ -1092,6 +1120,31 @@ mod tests {
         let j = r.to_json(Path::new("hero.glb"));
         assert!(j.contains("\"ok\":true"), "json: {j}");
         assert!(j.contains("\"warns\":"), "json: {j}");
+    }
+
+    #[test]
+    fn closing_line_says_over_budget_not_ok() {
+        let (doc, bin) = mesh_budget_doc(70_000, 300_003);
+        let over = check_glb_with_budget(&pack_bin(&doc, &bin), Some(&budget::Budget::default()));
+        assert!(!over.failed(), "exit code stays 0 for budget warnings");
+        assert_eq!(
+            over.closing_line(Path::new("furnace.glb")),
+            "OVER BUDGET furnace.glb: 1 joint, 1 mesh, 0 clips, 2 warnings (2 over budget)"
+        );
+        let (doc, bin) = mesh_budget_doc(1_000, 3_000);
+        let under = check_glb_with_budget(&pack_bin(&doc, &bin), Some(&budget::Budget::default()));
+        assert!(under.closing_line(Path::new("ok.glb")).starts_with("OK ok.glb: "));
+        // A convention warning alone is not a budget miss.
+        let convention = Report {
+            diags: vec![],
+            warns: Some(vec![Diag {
+                code: "P_TEX_NORMAL",
+                detail: String::new(),
+            }]),
+            summary: "s".to_string(),
+            class: None,
+        };
+        assert_eq!(convention.closing_line(Path::new("a.glb")), "OK a.glb: s");
     }
 
     #[test]
