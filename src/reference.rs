@@ -180,7 +180,7 @@ fn node_local_matrix(n: &Value) -> [f64; 16] {
     ]
 }
 
-fn transform_point(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
+pub(crate) fn transform_point(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
     [
         m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
         m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
@@ -188,7 +188,7 @@ fn transform_point(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn mat4_det3(m: &[f64; 16]) -> f64 {
+pub(crate) fn mat4_det3(m: &[f64; 16]) -> f64 {
     let c0 = [m[0], m[1], m[2]];
     let c1 = [m[4], m[5], m[6]];
     let c2 = [m[8], m[9], m[10]];
@@ -213,7 +213,7 @@ fn read_vec3(bin: &[u8], lay: &Layout, idx: usize) -> Option<[f64; 3]> {
     }
 }
 
-fn extract_world_tris(json: &Value, bin: &[u8]) -> Vec<Tri> {
+pub(crate) fn mesh_instances(json: &Value) -> Vec<(usize, Option<usize>, [f64; 16])> {
     let nodes = arr(json, "nodes");
     let meshes = arr(json, "meshes");
     let mut parent: Vec<Option<usize>> = vec![None; nodes.len()];
@@ -228,7 +228,7 @@ fn extract_world_tris(json: &Value, bin: &[u8]) -> Vec<Tri> {
     }
     // Collect (mesh_idx, world_matrix) instances. If no node references any mesh,
     // fall back to identity for every mesh so minimal unit fixtures work seamlessly.
-    let mut instances: Vec<(usize, [f64; 16])> = Vec::new();
+    let mut instances = Vec::new();
     for (ni, n) in nodes.iter().enumerate() {
         let Some(mi) = n.get("mesh").and_then(as_idx) else {
             continue;
@@ -253,16 +253,21 @@ fn extract_world_tris(json: &Value, bin: &[u8]) -> Vec<Tri> {
                 wm = mat4_mul(&wm, &node_local_matrix(nd));
             }
         }
-        instances.push((mi, wm));
+        instances.push((mi, Some(ni), wm));
     }
     if instances.is_empty() {
         for mi in 0..meshes.len() {
-            instances.push((mi, mat4_identity()));
+            instances.push((mi, None, mat4_identity()));
         }
     }
 
+    instances
+}
+
+fn extract_world_tris(json: &Value, bin: &[u8]) -> Vec<Tri> {
+    let meshes = arr(json, "meshes");
     let mut tris = Vec::new();
-    for (mi, wm) in instances {
+    for (mi, _, wm) in mesh_instances(json) {
         let flip_winding = mat4_det3(&wm) < 0.0;
         let Some(mesh) = meshes.get(mi) else {
             continue;

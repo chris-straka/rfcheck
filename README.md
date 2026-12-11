@@ -98,6 +98,7 @@ contract above.
 | `M_INCONSISTENT_WINDING` | adjacent 2-face manifold edge with conflicting face winding (warn; fail with `--strict-mesh`) |
 | `M_SPECK` | disconnected mesh island under 0.5% of total surface area (warn; fail with `--strict-mesh`) |
 | `M_SLIVER` | needle/sliver triangles with minimum interior angle < 8° (warn; fail with `--strict-mesh`) |
+| `M_SPIKE` | Three or more outward, high-deficit welded tips, or one extreme needle. Reports the sharpest cone and its fractional height. Character checks protect head, feet and hands. Props, weapons and levels skip this check. Warns by default and fails with `--strict-mesh`. |
 | `M_FOLD` | acute self-fold crease (global dihedral < 60° or neck-band < 90°) or > 35° normal divergence off `--reference` surface (warn; fail with `--strict-mesh`) |
 | `M_NECK_CRACK` | open boundary crack in the neck band (72%–87% H) of a humanoid body mesh (warn; fail with `--strict-mesh`) |
 | `M_UV_SHRED` | shredded/severely stretched UVs (anisotropic stretch > 8×, texel spread > 10×, collapsed UVs, or distorted fragmented charts; warn; fail with `--strict-mesh`) |

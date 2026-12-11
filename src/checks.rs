@@ -281,7 +281,7 @@ pub fn check_glb_with_opts(
         diags.push(Diag { code, detail });
     }
 
-    let mut mesh_hygiene: Vec<Diag> = mesh::check_mesh_hygiene(json, doc.bin)
+    let mut mesh_hygiene: Vec<Diag> = mesh::check_mesh_hygiene(json, doc.bin, class)
         .into_iter()
         .map(|(code, detail)| Diag { code, detail })
         .collect();
@@ -1133,7 +1133,9 @@ mod tests {
         );
         let (doc, bin) = mesh_budget_doc(1_000, 3_000);
         let under = check_glb_with_budget(&pack_bin(&doc, &bin), Some(&budget::Budget::default()));
-        assert!(under.closing_line(Path::new("ok.glb")).starts_with("OK ok.glb: "));
+        assert!(under
+            .closing_line(Path::new("ok.glb"))
+            .starts_with("OK ok.glb: "));
         // A convention warning alone is not a budget miss.
         let convention = Report {
             diags: vec![],

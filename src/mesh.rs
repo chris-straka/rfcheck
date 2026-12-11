@@ -11,6 +11,9 @@
 //! Unreadable, non-triangle, or sparse primitives are skipped cleanly without
 //! panicking.
 
+mod spike;
+
+use crate::budget::AssetClass;
 use crate::util::{arr, as_idx, mesh_tag};
 use crate::weights;
 use glbkit::accessor::{Component, Layout};
@@ -899,7 +902,11 @@ impl UvPrimStats {
 /// - `M_SLIVER`: needle triangles with minimum interior angle < 8 deg
 /// - `M_FOLD`: acute self-fold creases (adjacent manifold faces folded > 98.6 deg / dihedral < 81.4 deg)
 /// - `M_UV_SHRED`: severely stretched, collapsed, or hyper-fragmented UVs
-pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String)> {
+pub fn check_mesh_hygiene(
+    json: &Value,
+    bin: &[u8],
+    class: Option<AssetClass>,
+) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = Vec::new();
     let meshes = arr(json, "meshes");
     let nodes = arr(json, "nodes");
@@ -1035,6 +1042,9 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
         }
     }
 
+    let instances = crate::reference::mesh_instances(json);
+    let mut spike_meshes = Vec::new();
+    let mut bounds = spike::Bounds::default();
     for (mi, mesh) in meshes.iter().enumerate() {
         let mtag = mesh_tag(meshes, mi);
         let node_open_sheet = nodes.iter().any(|n| {
@@ -1045,6 +1055,17 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
         });
         let open_sheet_name = is_intentional_open_sheet(&mtag) || node_open_sheet;
         let mut hb = HygieneBuilder::default();
+        let mut detectors: Vec<_> = instances
+            .iter()
+            .filter(|(idx, _, _)| {
+                *idx == mi
+                    && !matches!(
+                        class,
+                        Some(AssetClass::Weapon | AssetClass::Prop | AssetClass::Level)
+                    )
+            })
+            .map(|(_, node, world)| spike::Detector::new(json, mesh, *node, *world))
+            .collect();
 
         for (pi, prim) in arr(mesh, "primitives").iter().enumerate() {
             let mode = prim.get("mode").and_then(Value::as_u64).unwrap_or(4);
@@ -1114,6 +1135,10 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
                 }
             };
 
+            let locks: Vec<_> = detectors
+                .iter()
+                .map(|d| d.bone_locks(json, bin, attrs, pos.count))
+                .collect();
             let mut uv_stats = uv_lay.as_ref().map(|_| UvPrimStats::default());
             let mut feed = |a: usize, b: usize, c: usize| {
                 let (Some(pa), Some(pb), Some(pc)) = (
@@ -1124,6 +1149,12 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
                     return;
                 };
                 hb.push_tri(pa, pb, pc);
+                for (detector, locked) in detectors.iter_mut().zip(&locks) {
+                    detector.push(
+                        [pa, pb, pc],
+                        [a, b, c].map(|idx| locked.get(idx).copied().unwrap_or(false)),
+                    );
+                }
                 if let (Some(ul), Some(us)) = (uv_lay.as_ref(), uv_stats.as_mut()) {
                     if let (Some(ua), Some(ub), Some(uc)) = (
                         read_vec2(bin, ul, a),
@@ -1219,6 +1250,10 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
             }
         }
 
+        for detector in detectors {
+            bounds.include(&detector);
+            spike_meshes.push((mtag.clone(), detector.candidates()));
+        }
         if hb.valid_tris == 0 && hb.welded.len() <= 1 {
             // All-zero placeholder geometry buffer (no distinct vertex positions): skip hygiene.
             continue;
@@ -1442,6 +1477,11 @@ pub fn check_mesh_hygiene(json: &Value, bin: &[u8]) -> Vec<(&'static str, String
             ));
         }
     }
+    for (tag, detector) in spike_meshes {
+        if let Some(detail) = detector.find(&bounds, class) {
+            out.push(("M_SPIKE", format!("{tag}: {detail}")));
+        }
+    }
     out
 }
 
@@ -1537,6 +1577,96 @@ mod tests {
             "accessors": accs,
         });
         pack_bin(&doc, &bin)
+    }
+
+    // A rounded shoulder envelope. Each triangle has its own vertices as it
+    // would across UV islands. Replace selected facets with outward pyramids.
+    fn shoulder(envelope: &[(usize, usize)]) -> Vec<u8> {
+        use std::f32::consts::PI;
+        let pos = |row: usize, col: usize| {
+            let lat = PI * row as f32 / 24.;
+            let lon = 2. * PI * (col % 48) as f32 / 48.;
+            [
+                0.4 * lat.sin() * lon.cos(),
+                lat.cos(),
+                0.2 * lat.sin() * lon.sin(),
+            ]
+        };
+        let mut soup = Vec::new();
+        for row in 0..24 {
+            for col in 0..48 {
+                let a = pos(row, col);
+                let b = pos(row + 1, col);
+                let c = pos(row + 1, col + 1);
+                let d = pos(row, col + 1);
+                for (half, tri) in [[a, c, b], [a, d, c]].iter().enumerate() {
+                    if (row == 0 && half == 1) || (row == 23 && half == 0) {
+                        continue;
+                    }
+                    if half == 0 && envelope.contains(&(row, col)) {
+                        let center: [f32; 3] = std::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.);
+                        let n = super::cross(
+                            super::sub(c.map(f64::from), a.map(f64::from)),
+                            super::sub(b.map(f64::from), a.map(f64::from)),
+                        );
+                        let tip: [f32; 3] = std::array::from_fn(|i| {
+                            center[i] + (0.12 * n[i] / super::len(n)) as f32
+                        });
+                        for j in 0..3 {
+                            soup.extend([tri[j], tri[(j + 1) % 3], tip]);
+                        }
+                    } else {
+                        soup.extend(tri);
+                    }
+                }
+            }
+        }
+        build_mesh_glb(
+            &soup,
+            &vec![[0., 0., 1.]; soup.len()],
+            None,
+            None,
+            false,
+            None,
+        )
+    }
+
+    #[test]
+    fn welded_spikes_and_extremities() {
+        let spiked = shoulder(&[(8, 8), (8, 14), (9, 32), (9, 38)]);
+        let run = |data: &[u8], class, strict_mesh| {
+            checks::check_glb_with_opts(
+                data,
+                None,
+                Some(class),
+                &checks::CheckOpts {
+                    strict_mesh,
+                    ..Default::default()
+                },
+            )
+        };
+        let find = |r: checks::Report| {
+            r.warns
+                .unwrap_or_default()
+                .into_iter()
+                .find(|d| d.code == "M_SPIKE")
+        };
+        let d = find(run(&spiked, AssetClass::Hero, false)).expect("four planted tips");
+        assert!(d.detail.contains("4 outward"), "{}", d.detail);
+        assert!(run(&spiked, AssetClass::Hero, true)
+            .diags
+            .iter()
+            .any(|d| d.code == "M_SPIKE"));
+        assert!(find(run(&spiked, AssetClass::Weapon, false)).is_none());
+        assert!(find(run(&spiked, AssetClass::Prop, false)).is_none());
+        assert!(find(run(&shoulder(&[(8, 8)]), AssetClass::Npc, false)).is_some());
+        assert!(find(run(&shoulder(&[]), AssetClass::Npc, false)).is_none());
+        assert!(find(run(
+            &shoulder(&[(2, 12), (22, 12), (12, 0), (12, 24)]),
+            AssetClass::Hero,
+            false
+        ))
+        .is_none());
     }
 
     fn unit_cube(inside_out: bool) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<u16>) {
