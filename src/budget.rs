@@ -45,7 +45,7 @@ pub const D_MAX_INFLUENCES: usize = 4;
 pub const D_MAX_BONES: usize = 256;
 
 pub const BUDGET_KEYS: &str = "max_tris_per_mesh, max_verts_per_mesh, \
-     max_texture_dim, max_influences, max_bones";
+     max_texture_dim, max_influences, max_bones, required_clips";
 
 /// Asset class for per-class budgets (`--class`). Heroes are the
 /// player cast, NPCs background humanoids, monsters creatures and
@@ -104,7 +104,9 @@ impl AssetClass {
     }
 }
 
-/// Perf budget: every field is a "warn above this" ceiling.
+/// Perf budget: every field is a "warn above this" ceiling, plus the optional
+/// `required_clips` list (animations a classed export must carry by name; empty
+/// means no clip check, so files with no budget keep their exact output).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Budget {
     pub max_tris_per_mesh: usize,
@@ -112,6 +114,7 @@ pub struct Budget {
     pub max_texture_dim: u32,
     pub max_influences: usize,
     pub max_bones: usize,
+    pub required_clips: Vec<String>,
 }
 
 impl Default for Budget {
@@ -123,6 +126,7 @@ impl Default for Budget {
             max_texture_dim: D_MAX_TEXTURE_DIM,
             max_influences: D_MAX_INFLUENCES,
             max_bones: D_MAX_BONES,
+            required_clips: Vec::new(),
         }
     }
 }
@@ -151,6 +155,7 @@ impl Budget {
                 max_texture_dim: 1024,
                 max_influences: 4,
                 max_bones: 160,
+                required_clips: Vec::new(),
             },
             AssetClass::Npc => Budget {
                 max_tris_per_mesh: 8_000,
@@ -158,6 +163,7 @@ impl Budget {
                 max_texture_dim: 512,
                 max_influences: 4,
                 max_bones: 65,
+                required_clips: Vec::new(),
             },
             AssetClass::Monster => Budget {
                 max_tris_per_mesh: 20_000,
@@ -165,6 +171,7 @@ impl Budget {
                 max_texture_dim: 1024,
                 max_influences: 4,
                 max_bones: 128,
+                required_clips: Vec::new(),
             },
             AssetClass::Prop => Budget {
                 max_tris_per_mesh: 2_000,
@@ -172,6 +179,7 @@ impl Budget {
                 max_texture_dim: 512,
                 max_influences: 4,
                 max_bones: 64,
+                required_clips: Vec::new(),
             },
             AssetClass::Weapon => Budget {
                 max_tris_per_mesh: 2_000,
@@ -179,6 +187,7 @@ impl Budget {
                 max_texture_dim: 512,
                 max_influences: 4,
                 max_bones: 16,
+                required_clips: Vec::new(),
             },
             // Levels are many meshes: the per-mesh flagship ceilings
             // (one draw each), not a prop's.
@@ -277,6 +286,8 @@ impl BudgetSet {
 struct FileBudget {
     top: Vec<(String, u64)>,
     sections: Vec<(AssetClass, String, u64)>,
+    top_clips: Vec<Vec<String>>,
+    section_clips: Vec<(AssetClass, Vec<String>)>,
 }
 
 impl FileBudget {
@@ -302,8 +313,72 @@ impl FileBudget {
         for (c, k, n) in &self.sections {
             set.class_mut(*c).set(k, *n)?;
         }
+        // Required clips follow the same fallback: every listed top-level
+        // list applies to all classes, then a class section replaces it.
+        for clips in &self.top_clips {
+            set.generic.required_clips = clips.clone();
+            for c in [
+                AssetClass::Hero,
+                AssetClass::Npc,
+                AssetClass::Monster,
+                AssetClass::Prop,
+                AssetClass::Weapon,
+                AssetClass::Level,
+            ] {
+                set.class_mut(c).required_clips = clips.clone();
+            }
+        }
+        for (c, clips) in &self.section_clips {
+            set.class_mut(*c).required_clips = clips.clone();
+        }
         Ok(set)
     }
+}
+
+/// A `required_clips` value: a JSON array (or TOML list) of non-empty clip names.
+fn parse_clip_list(v: &Value) -> Result<Vec<String>, String> {
+    let arr = v
+        .as_array()
+        .ok_or_else(|| "expected a list of clip names".to_string())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| "clip names must be strings".to_string())?;
+        let s = s.trim();
+        if s.is_empty() {
+            return Err("clip name is empty".to_string());
+        }
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+/// Strip a `#` comment that is not inside a double-quoted string, so a
+/// `required_clips` list can carry a trailing comment like any other key.
+fn strip_comment(line: &str) -> &str {
+    let mut in_str = false;
+    let mut esc = false;
+    for (i, ch) in line.char_indices() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_str => esc = true,
+            '"' => in_str = !in_str,
+            '#' if !in_str => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// Parse a TOML-subset `required_clips = ["idle", "walk"]` list value.
+fn parse_toml_clip_list(val: &str) -> Result<Vec<String>, String> {
+    let v: Value = serde_json::from_str(val)
+        .map_err(|_| "required_clips must be a list of quoted clip names".to_string())?;
+    parse_clip_list(&v)
 }
 
 fn parse_json_budget(text: &str) -> Result<FileBudget, String> {
@@ -315,6 +390,8 @@ fn parse_json_budget(text: &str) -> Result<FileBudget, String> {
     let mut fb = FileBudget {
         top: Vec::new(),
         sections: Vec::new(),
+        top_clips: Vec::new(),
+        section_clips: Vec::new(),
     };
     for (k, v) in obj {
         if k == "schema" {
@@ -326,6 +403,11 @@ fn parse_json_budget(text: &str) -> Result<FileBudget, String> {
                     "unsupported budget schema version {n} (expected {BUDGET_SCHEMA_VERSION})"
                 ));
             }
+            continue;
+        }
+        if k == "required_clips" {
+            let clips = parse_clip_list(v).map_err(|e| format!("budget key '{k}': {e}"))?;
+            fb.top_clips.push(clips);
             continue;
         }
         if k == "class" {
@@ -340,6 +422,12 @@ fn parse_json_budget(text: &str) -> Result<FileBudget, String> {
                     .as_object()
                     .ok_or_else(|| format!("budget class '{cn}' must be an object"))?;
                 for (kk, vv) in keys {
+                    if kk == "required_clips" {
+                        let clips = parse_clip_list(vv)
+                            .map_err(|e| format!("budget class '{cn}' key '{kk}': {e}"))?;
+                        fb.section_clips.push((class, clips));
+                        continue;
+                    }
                     let n = vv.as_u64().ok_or_else(|| {
                         format!("budget class '{cn}' key '{kk}': expected a non-negative integer")
                     })?;
@@ -370,6 +458,8 @@ fn parse_toml_budget(text: &str) -> Result<FileBudget, String> {
     let mut fb = FileBudget {
         top: Vec::new(),
         sections: Vec::new(),
+        top_clips: Vec::new(),
+        section_clips: Vec::new(),
     };
     let mut section: Option<AssetClass> = None;
     let mut seen_sections: BTreeSet<AssetClass> = BTreeSet::new();
@@ -377,9 +467,8 @@ fn parse_toml_budget(text: &str) -> Result<FileBudget, String> {
     let mut seen_section_keys: BTreeSet<String> = BTreeSet::new();
     for (ln, raw) in text.lines().enumerate() {
         let tag = format!("budget line {}", ln + 1);
-        // No strings in this subset, so `#` always starts a comment —
-        // on key lines and `[class.X]` headers alike.
-        let line = raw.split('#').next().unwrap_or("").trim();
+        // `#` starts a comment unless it is inside a quoted clip name.
+        let line = strip_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -409,6 +498,23 @@ fn parse_toml_budget(text: &str) -> Result<FileBudget, String> {
         let val = v.trim();
         if key.is_empty() || val.is_empty() {
             return Err(format!("{tag}: expected key = value"));
+        }
+        // `required_clips = ["idle", "walk"]` is the one list-valued key.
+        if key == "required_clips" {
+            let clips =
+                parse_toml_clip_list(val).map_err(|e| format!("{tag}: value for '{key}': {e}"))?;
+            let seen = match section {
+                None => &mut seen_top_keys,
+                Some(_) => &mut seen_section_keys,
+            };
+            if !seen.insert(key.to_string()) {
+                return Err(format!("{tag}: duplicate budget key '{key}'"));
+            }
+            match section {
+                None => fb.top_clips.push(clips),
+                Some(c) => fb.section_clips.push((c, clips)),
+            }
+            continue;
         }
         // TOML digit separators: `50_000`, each `_` between two digits.
         let digits_ok = val.bytes().all(|c| c.is_ascii_digit() || c == b'_')
@@ -1048,6 +1154,43 @@ fn check_lod_tris(json: &Value, out: &mut Vec<(&'static str, String)>) {
     }
 }
 
+/// A game declares the clips a classed export must carry by name
+/// (`required_clips = ["idle", "walk"]` in `budget.toml`), because the
+/// game looks clips up by name and panics when a missing one is asked
+/// for. Warn on each required name the file's `animations` do not
+/// provide. Empty list (the default) checks nothing.
+fn check_required_clips(
+    json: &Value,
+    budget: &Budget,
+    class: Option<AssetClass>,
+    out: &mut Vec<(&'static str, String)>,
+) {
+    if budget.required_clips.is_empty() {
+        return;
+    }
+    let present: BTreeSet<&str> = arr(json, "animations")
+        .iter()
+        .filter_map(|a| a.get("name").and_then(Value::as_str))
+        .collect();
+    let missing: Vec<String> = budget
+        .required_clips
+        .iter()
+        .filter(|c| !present.contains(c.as_str()))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        out.push((
+            "P_CLIP_MISSING",
+            format!(
+                "missing required {}clip{}: {} (the game looks clips up by name)",
+                class_tag(class),
+                if missing.len() == 1 { "" } else { "s" },
+                join_names(&missing),
+            ),
+        ));
+    }
+}
+
 pub fn check_budgets(
     json: &Value,
     bin: &[u8],
@@ -1064,6 +1207,7 @@ pub fn check_budgets(
     check_weapon(json, class, &mut out);
     check_sockets(json, class, &mut out);
     check_lod_tris(json, &mut out);
+    check_required_clips(json, budget, class, &mut out);
     // Reuses the weight layer's stats: prims it could not read (sparse,
     // malformed) contribute nothing here either.
     if skin.checked_prims > 0 && skin.max_influences > budget.max_influences {
@@ -1303,6 +1447,75 @@ mod tests {
         assert_eq!(npc.max_bones, 65);
         assert_eq!(npc.max_texture_dim, 512);
         assert!(set.for_class(None).max_tris_per_mesh == 50_000);
+    }
+
+    #[test]
+    fn required_clips_toml_and_json() {
+        use AssetClass::*;
+        // TOML class section list, with a trailing comment and a quoted '#'.
+        let set = parse_budget_set(
+            "schema = 1\n\
+             required_clips = [\"idle\"]\n\
+             [class.hero]\n\
+             required_clips = [\"idle\", \"walk\", \"run\", \"attack_1\", \"attack_2\", \"attack_3\", \"dodge\", \"hit\", \"death\"] # hero moves\n",
+        )
+        .unwrap();
+        assert_eq!(set.generic.required_clips, vec!["idle"]);
+        assert_eq!(set.for_class(Some(Npc)).required_clips, vec!["idle"]);
+        assert_eq!(
+            set.for_class(Some(Hero)).required_clips,
+            vec![
+                "idle", "walk", "run", "attack_1", "attack_2", "attack_3", "dodge", "hit", "death"
+            ]
+        );
+        // A '#' inside a clip name is part of the name, not a comment.
+        let set = parse_budget_set("required_clips = [\"idle#1\"]\n").unwrap();
+        assert_eq!(set.generic.required_clips, vec!["idle#1"]);
+        // JSON: top-level and class section.
+        let jset = parse_budget_set(
+            r#"{"required_clips": ["idle"],
+                "class": {"hero": {"required_clips": ["idle", "walk"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(jset.generic.required_clips, vec!["idle"]);
+        assert_eq!(
+            jset.for_class(Some(Hero)).required_clips,
+            vec!["idle", "walk"]
+        );
+        assert_eq!(jset.for_class(Some(Npc)).required_clips, vec!["idle"]);
+        // Absent means no check.
+        assert!(parse_budget_set("schema = 1\n")
+            .unwrap()
+            .for_class(None)
+            .required_clips
+            .is_empty());
+        // Garbage is rejected loudly.
+        assert!(parse_budget_set("required_clips = \"idle\"\n").is_err());
+        assert!(parse_budget_set("required_clips = [1]\n").is_err());
+        assert!(parse_budget_set("required_clips = [\"\"]\n").is_err());
+        assert!(
+            parse_budget_set("required_clips = [\"idle\"]\nrequired_clips = [\"walk\"]\n").is_err()
+        );
+        assert!(parse_budget_set(
+            "[class.hero]\nrequired_clips = [\"idle\"]\nrequired_clips = [\"walk\"]\n"
+        )
+        .is_err());
+        assert!(parse_budget_set(r#"{"required_clips": "idle"}"#).is_err());
+        assert!(parse_budget_set(r#"{"class": {"hero": {"required_clips": [1]}}}"#).is_err());
+    }
+
+    #[test]
+    fn class_mobile_defaults_have_no_required_clips() {
+        for c in [
+            AssetClass::Hero,
+            AssetClass::Npc,
+            AssetClass::Monster,
+            AssetClass::Prop,
+            AssetClass::Weapon,
+            AssetClass::Level,
+        ] {
+            assert!(Budget::mobile_for(c).required_clips.is_empty());
+        }
     }
 
     #[test]

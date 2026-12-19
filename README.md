@@ -122,6 +122,7 @@ contract above.
 | `P_WEAPON_SKIN` | weapon file carries a skin (warn) |
 | `P_SOCKET` | `Socket_*` node not under a bone or itself a joint; rigged hero without `Socket_Hand_R` (warn) |
 | `P_LOD_TRIS` | far `_LOD1` mesh not cheaper than its near mesh (warn) |
+| `P_CLIP_MISSING` | animation clip named in the budget's `required_clips` is absent (warn) |
 
 `D_*` codes were modelled on the game export checker the old animation
 tool had (now retired), whose container checks were deliberately
@@ -289,6 +290,7 @@ max_verts_per_mesh = 16_667
 max_texture_dim = 1024
 max_influences = 4
 max_bones = 160
+required_clips = ["idle", "walk", "run", "attack_1", "attack_2", "attack_3", "dodge", "hit", "death"]
 
 [class.monster]
 max_tris_per_mesh = 18_000
@@ -297,6 +299,13 @@ max_texture_dim = 1024
 max_influences = 4
 max_bones = 128
 ```
+
+`required_clips` (TOML string list or JSON array, top-level or in a class
+section, same fallback as the numeric keys) names the animation clips a
+classed export must carry, because the game looks clips up by name and
+panics when a missing one is asked for. A missing one warns
+`P_CLIP_MISSING` naming the absent clips in list order (still exit 0);
+empty or absent means no clip check. `--print-budget` JSON is unchanged.
 
 Legacy flat TOML (without `schema`) and JSON files keep working unchanged:
 

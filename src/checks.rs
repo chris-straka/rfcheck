@@ -1388,6 +1388,94 @@ mod tests {
     }
 
     #[test]
+    fn class_required_clips_warn_when_missing() {
+        use budget::AssetClass::*;
+        let doc = |clips: &[&str]| {
+            let anims: Vec<Value> = clips
+                .iter()
+                .map(|n| json!({"name": n, "channels": [], "samplers": []}))
+                .collect();
+            json!({
+                "nodes": [{"name": "DEF-a", "children": [1]}, {"name": "Socket_Hand_R"}],
+                "skins": [{"joints": [0]}],
+                "materials": [{"normalTexture": {"index": 0}}],
+                "animations": anims,
+            })
+        };
+        // No required_clips in the budget: the default warns nothing.
+        let r = classed(&pack(&doc(&[])), Hero);
+        assert!(
+            warn_for(&r, "P_CLIP_MISSING").is_none(),
+            "default must not check"
+        );
+
+        let set = budget::parse_budget_set(
+            "schema = 1\n[class.hero]\nrequired_clips = [\"idle\", \"walk\", \"run\"]\n",
+        )
+        .unwrap();
+        let hero = set.for_class(Some(Hero));
+        let check = |bytes: &[u8]| check_glb_with_class(bytes, Some(hero), Some(Hero));
+
+        // All three present: clean (P_TEX_NORMAL is quiet because a material has a normalTexture).
+        let r = check(&pack(&doc(&["idle", "walk", "run"])));
+        assert!(
+            warn_for(&r, "P_CLIP_MISSING").is_none(),
+            "got: {:?}",
+            wcodes(&r)
+        );
+        assert!(r.diags.is_empty(), "warn only: {:?}", diags_str(&r));
+
+        // One missing: named, warn only, exit stays pass (no diags).
+        let r = check(&pack(&doc(&["idle", "walk"])));
+        let d = warn_for(&r, "P_CLIP_MISSING").expect("missing required clip");
+        assert!(d.contains("missing required hero clip: run"), "detail: {d}");
+        assert!(r.diags.is_empty(), "warn only: {:?}", diags_str(&r));
+        assert!(r.summary.ends_with(", 1 warning"), "summary: {}", r.summary);
+
+        // Several missing: comma-joined in list order; null/missing names count as absent.
+        let r = check(&pack(&doc(&[])));
+        let d = warn_for(&r, "P_CLIP_MISSING").expect("all missing");
+        assert!(
+            d.contains("missing required hero clips: idle, walk, run"),
+            "detail: {d}"
+        );
+        let mut unnamed = doc(&["idle"]);
+        unnamed["animations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"channels": []}));
+        let r = check(&pack(&unnamed));
+        assert!(warn_for(&r, "P_CLIP_MISSING").is_some());
+
+        // A class with no required_clips (npc) does not inherit hero's list from the file.
+        let npc = set.for_class(Some(Npc));
+        let r = check_glb_with_class(&pack(&doc(&[])), Some(npc), Some(Npc));
+        assert!(warn_for(&r, "P_CLIP_MISSING").is_none());
+
+        // Top-level list applies to every class; a section replaces it.
+        let set2 = budget::parse_budget_set(
+            "required_clips = [\"idle\"]\n[class.npc]\nrequired_clips = [\"idle\", \"talk\"]\n",
+        )
+        .unwrap();
+        let r = check_glb_with_class(
+            &pack(&doc(&["idle"])),
+            Some(set2.for_class(Some(Monster))),
+            Some(Monster),
+        );
+        assert!(
+            warn_for(&r, "P_CLIP_MISSING").is_none(),
+            "top-level idle is satisfied"
+        );
+        let r = check_glb_with_class(
+            &pack(&doc(&["idle"])),
+            Some(set2.for_class(Some(Npc))),
+            Some(Npc),
+        );
+        let d = warn_for(&r, "P_CLIP_MISSING").expect("npc list replaced top-level");
+        assert!(d.contains("talk") && !d.contains("idle"), "detail: {d}");
+    }
+
+    #[test]
     fn class_normal_map_characters_only() {
         use budget::AssetClass::*;
         let bare = json!({

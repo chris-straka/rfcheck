@@ -659,3 +659,93 @@ fn game_budget_git_boundary_multi_file_isolation_and_print_budget_edge_cases() {
     let out = run_rfcheck(&["--print-budget", "--class", "hero"], Some(&bad_dir));
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// Minimal rigged GLB with named animation clips, for the required-clip check.
+fn write_clip_glb(path: &Path, clips: &[&str]) {
+    let anims: Vec<Value> = clips
+        .iter()
+        .map(|n| json!({"name": n, "channels": [], "samplers": []}))
+        .collect();
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "nodes": [{"name": "DEF-root", "children": [1]}, {"name": "Socket_Hand_R"}],
+        "skins": [{"joints": [0]}],
+        "materials": [{"normalTexture": {"index": 0}}],
+        "animations": anims,
+    });
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create glb parent dir");
+    }
+    fs::write(path, pack_glb(&doc, &[])).expect("write glb");
+}
+
+#[test]
+fn game_budget_required_clips_warn_when_missing() {
+    let tmp = TempDir::new("required_clips");
+    let game = tmp.path().join("game");
+    fs::create_dir_all(&game).unwrap();
+    fs::write(
+        game.join("budget.toml"),
+        "schema = 1\n\
+         [class.hero]\n\
+         required_clips = [\"idle\", \"walk\", \"run\", \"attack_1\"]\n",
+    )
+    .unwrap();
+    let full = game.join("player/hero/models/glb/full.glb");
+    let partial = game.join("player/hero/models/glb/partial.glb");
+    write_clip_glb(&full, &["idle", "walk", "run", "attack_1"]);
+    write_clip_glb(&partial, &["idle", "run"]);
+
+    // Discovered game budget.toml under --class hero: all clips present -> no warn.
+    let out = run_rfcheck(&["--json", "--class", "hero", full.to_str().unwrap()], None);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r = parse_stdout_json(&out);
+    assert!(
+        warns_with_code(&r, "P_CLIP_MISSING").is_empty(),
+        "unexpected: {r}"
+    );
+
+    // Missing two of the four: one warn naming them in list order, still exit 0.
+    let out = run_rfcheck(
+        &["--json", "--class", "hero", partial.to_str().unwrap()],
+        None,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "warn only: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r = parse_stdout_json(&out);
+    let w = warns_with_code(&r, "P_CLIP_MISSING");
+    assert_eq!(w.len(), 1, "expected one P_CLIP_MISSING: {r}");
+    assert!(
+        w[0].contains("missing required hero clips: walk, attack_1"),
+        "detail: {}",
+        w[0]
+    );
+    assert!(w[0].contains("looks clips up by name"), "detail: {}", w[0]);
+
+    // --print-budget JSON stays byte-compatible (no required_clips key added to it).
+    let out = run_rfcheck(
+        &[
+            "--print-budget",
+            "--budget",
+            game.to_str().unwrap(),
+            "--class",
+            "hero",
+        ],
+        None,
+    );
+    let j = parse_stdout_json(&out);
+    assert_eq!(j["max_tris_per_mesh"], json!(25_000));
+    assert!(
+        j.get("required_clips").is_none(),
+        "print-budget shape unchanged: {j}"
+    );
+}

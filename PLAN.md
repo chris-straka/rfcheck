@@ -20,8 +20,8 @@ GLB reader (pinned by rev, `86abd1e`).
     `[assets] class_by_dir` / `class_by_file` (`gk/src/config.rs`).
   - motion `tools/tripo_rig.py`: contract, class budget from `--print-budget`.
   - meshweights `rust/Cargo.toml`: glbkit at `86abd1e`.
-- Tests: 120 (`cargo test --locked`): 114 unit + 6 `tests/budget_toml.rs`; `src/checks.rs` 49,
-  `src/mesh.rs` 29, `src/budget.rs` 19, `src/bevy.rs` 10, `src/reference.rs` 7.
+- Tests: 124 (`cargo test --locked`): 117 unit + 7 `tests/budget_toml.rs`; `src/checks.rs` 50,
+  `src/mesh.rs` 29, `src/budget.rs` 21, `src/bevy.rs` 10, `src/reference.rs` 7.
   CI (fmt, clippy `-D warnings`, test) is green.
 - Benchmark: `bench/faults.py --check` is a gate and passes on main — 73/73 detections over
   25 fault classes on 3 clean procedural GLBs (humanoid, animal, decimated character), 0
@@ -109,8 +109,12 @@ Open:
   3 levels, 2 props; 19/20 carry baseline findings) + 3 synthetic: 25/25 fault classes
   100%, 0 false alarms, median 15 ms on f. Corpus files stay outside the repo
   (`/data/f/rfcheck-corpus`).
-- **rfcheck-11. Required clip set per class.** "A game needs idle/walk/run/attack_1-3";
-  needs string lists in `budget.toml`, and a code for a missing required clip.
+- **rfcheck-11. Required clip set per class.** DONE: `required_clips = ["idle", ...]`
+  (TOML list or JSON array, top-level or `[class.X]`, same fallback as the numeric
+  keys; trailing `#` comments handled, a `#` inside a quoted name kept) warns
+  `P_CLIP_MISSING` naming the absent clips in list order (warn-level, exit 0; empty
+  means no check; `--print-budget` JSON unchanged). Verified on real exports: a
+  32-clip hero passes, a 0-clip npc warns. Tests: 124 (117 unit + 7 integration).
 
 ## Name
 
