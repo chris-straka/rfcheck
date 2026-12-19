@@ -93,11 +93,10 @@ Done (verified on main):
 
 Open:
 
-- **rfcheck-9. Route `levels/` through rfcheck in gk.** Add `levels = "level"` to gk's
-  built-in `class_by_dir` (or HLH's `gamekit.toml`), gate-first in
-  `gk/tests/validate_rfcheck_codes.rs`: a `levels/<name>/models/glb/<stem>.glb` fixture whose
-  name asks for `B_`/`L_` must exit 1. Then measure HLH's level GLBs (35 files with findings
-  today; 10 `B_IMAGE_CODEC`, 1 `B_EXT_REQUIRED`, 112 `M_FLIPPED_NORMAL`) and fix or record.
+- **rfcheck-9. Route `levels/` through rfcheck in gk.** DONE in `_tools` `ee62a203`:
+  `levels = "level"` added to gk's built-in `class_by_dir`, gate test
+  `a_level_export_is_checked_as_class_level`; HLH `validate assets` 14 -> 25 failures
+  (11 new level findings). The findings it surfaced still need fixing or recording.
 - **rfcheck-10. Widen the clean set.** Add real CC0 animals (skintokens' bench), a raw and a
   decimated Tripo mesh, levels and props to `bench/faults.py`'s clean set and record the
   false-alarm count.
