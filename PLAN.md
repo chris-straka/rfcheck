@@ -25,7 +25,9 @@ GLB reader (pinned by rev, `86abd1e`).
   CI (fmt, clippy `-D warnings`, test) is green.
 - Benchmark: `bench/faults.py --check` is a gate and passes on main — 73/73 detections over
   25 fault classes on 3 clean procedural GLBs (humanoid, animal, decimated character), 0
-  false alarms, median 7.8 ms. It exits 1 on any missed fault, zero-sample fault or clean
+  false alarms, median ~11 ms; with `--corpus` (20 real files: CC0 animals, raw and
+  decimated Tripo, levels, props) 25/25 classes 100%, 0 false alarms, median 15 ms, 19/20
+  corpus files baseline-masked. It exits 1 on any missed fault, zero-sample fault or clean
   false alarm (checked by disabling `M_SPECK`: 0/3, exit 1).
 - The Bevy layer is on Bevy 0.20.0 (rfcheck-1) and proven against the real loader:
   `bash gates/rfcheck-1/gate.sh` prints GATE PASS, 19/19 fixtures agree with
@@ -47,8 +49,8 @@ GLB reader (pinned by rev, `86abd1e`).
 
 - **gk never routes `levels/` to rfcheck.** `gk/src/config.rs`'s built-in `class_by_dir`
   maps `player`, `npcs`, `enemies`, `bosses` only, and no game's `gamekit.toml` adds
-  `levels`. So level GLBs skip the `B_*`/`L_*` fail rules. Measured on HLH's 186 level GLBs
-  with `--class level`: 35 files have findings — 10 `B_IMAGE_CODEC` (JPEG textures in
+  `levels`. So level GLBs skip the `B_*`/`L_*` fail rules. Measured on one game's 186 level
+  GLBs with `--class level`: 35 files have findings — 10 `B_IMAGE_CODEC` (JPEG textures in
   level GLBs), 1 `B_EXT_REQUIRED` (meshopt+quantization), 112 `M_FLIPPED_NORMAL`.
   Mapping `levels = "level"` would surface those as failures.
 - **The triangle budget is only a warning** (`P_TRIS`), so callers that want to fail on it
@@ -95,11 +97,18 @@ Open:
 
 - **rfcheck-9. Route `levels/` through rfcheck in gk.** DONE in `_tools` `ee62a203`:
   `levels = "level"` added to gk's built-in `class_by_dir`, gate test
-  `a_level_export_is_checked_as_class_level`; HLH `validate assets` 14 -> 25 failures
+  `a_level_export_is_checked_as_class_level`; a game's `validate assets` 14 -> 25 failures
   (11 new level findings). The findings it surfaced still need fixing or recording.
-- **rfcheck-10. Widen the clean set.** Add real CC0 animals (skintokens' bench), a raw and a
-  decimated Tripo mesh, levels and props to `bench/faults.py`'s clean set and record the
-  false-alarm count.
+- **rfcheck-10. Widen the clean set.** DONE: `bench/faults.py --corpus DIR` (or
+  `$RFCHECK_CORPUS`) adds real GLBs (`<DIR>/<class>/<name>.glb` or flat) with baseline
+  masking (a real file's own findings are recorded and a fault whose code it already
+  reports is skipped), and three injection bugs the real files exposed are fixed
+  (`f_cycle` now walks from scene roots, `f_inside_out_shell` skips open meshes,
+  `f_nicked_chin` shifts inward instead of scaling, `f_uv_shred` shreds every vertex and
+  skips collapsed UVs). Real corpus (20 files: 12 CC0 animals, 2 raw + 1 decimated Tripo,
+  3 levels, 2 props; 19/20 carry baseline findings) + 3 synthetic: 25/25 fault classes
+  100%, 0 false alarms, median 15 ms on f. Corpus files stay outside the repo
+  (`/data/f/rfcheck-corpus`).
 - **rfcheck-11. Required clip set per class.** "A game needs idle/walk/run/attack_1-3";
   needs string lists in `budget.toml`, and a code for a missing required clip.
 

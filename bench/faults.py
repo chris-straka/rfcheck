@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """rfcheck detection benchmark and gate: injected faults in clean GLBs.
 
-    python3 bench/faults.py [--check] [--tag NAME] [clean.glb ...]
+    python3 bench/faults.py [--check] [--tag NAME] [--corpus DIR ...] [clean.glb ...]
 
 Clean set combines:
 - built-in procedural clean fixtures (rigged humanoid, rigged CC0-style quadruped
   animal, and decimated character-style closed mesh with clean UVs & 2 clips) so
   `--check` runs deterministically anywhere without external files, PLUS
-- any real clean GLBs passed on the command line or found in optional clean sets.
+- any real clean GLBs passed on the command line, PLUS
+- real GLBs from `--corpus DIR` (or `$RFCHECK_CORPUS`, `:`-separated), laid out
+  `<DIR>/<class>/<name>.glb` or flat. Real files often carry pre-existing findings:
+  those are recorded as the file's baseline in the scorecard instead of counting as
+  false alarms, and a fault whose expected code is already in that baseline is skipped
+  for that file (a "detection" always means the injection added something new).
 
 Each clean file is checked as is (false alarms = any non-P_* diagnostic or warning),
 then once per injected fault (detected = the expected code appears in diags or warns).
@@ -398,11 +403,35 @@ def f_no_skin(j, b):
 
 
 def f_cycle(j, b):
-    if not j.get("skins"):
+    """Add an ancestor as a child of its own descendant, walking from the scene roots.
+    Falls back to a self-loop when the graph has nothing deeper to close."""
+    nodes = j.get("nodes", [])
+    if not nodes:
         return False
-    joints = j["skins"][0]["joints"]
-    root, leaf = joints[0], joints[-1]
-    j["nodes"][leaf].setdefault("children", []).append(root)
+    roots = []
+    for sc in j.get("scenes", []):
+        roots += [r for r in sc.get("nodes", []) if isinstance(r, int) and r < len(nodes)]
+    if not roots:
+        roots = [0]
+    seen = set()
+    deepest = None
+    stack = [(r, [r]) for r in roots]
+    while stack:
+        v, path = stack.pop()
+        if v in seen:
+            continue
+        seen.add(v)
+        kids = [c for c in nodes[v].get("children", []) if isinstance(c, int) and c < len(nodes)]
+        if kids:
+            deepest = path + [kids[0]]
+        for c in kids:
+            stack.append((c, path + [c]))
+    if deepest and len(deepest) >= 2:
+        anc, desc = deepest[0], deepest[-1]
+        nodes[desc].setdefault("children", []).append(anc)
+        return True
+    # No descendants (e.g. a single node): a self-loop is still a cycle Bevy rejects.
+    nodes[0].setdefault("children", []).append(0)
     return True
 
 
@@ -467,6 +496,9 @@ def f_flipped_normal(j, b):
 
 
 def f_inside_out_shell(j, b):
+    """Flip a watertight shell inside out (winding + vertex normals together).
+    Returns False when the largest mesh has open boundaries: an open mesh has no
+    signed volume, so rfcheck cannot call it inside-out and the fault is not applicable."""
     cands = [
         m for m in j.get("meshes", [])
         if any(
@@ -484,9 +516,28 @@ def f_inside_out_shell(j, b):
             if p.get("mode", 4) == 4 and "indices" in p and "POSITION" in p.get("attributes", {})
         ),
     )
+    # Only a closed (every welded edge shared by exactly two faces) shell has a volume.
+    edge_counts = {}
+    prims = [
+        p for p in mesh.get("primitives", [])
+        if p.get("mode", 4) == 4 and "indices" in p and "POSITION" in p.get("attributes", {})
+    ]
+    for p in prims:
+        pos = _read_pos(j, b, p["attributes"]["POSITION"])
+        key = [(round(x * 1e4), round(y * 1e4), round(z * 1e4)) for x, y, z in pos]
+        inds = _read_indices(j, b, p["indices"])
+        for k in range(0, len(inds) - 2, 3):
+            a, b_, c = key[inds[k]], key[inds[k + 1]], key[inds[k + 2]]
+            if a == b_ or b_ == c or c == a:
+                continue
+            for u, v in ((a, b_), (b_, c), (c, a)):
+                e = (u, v) if u < v else (v, u)
+                edge_counts[e] = edge_counts.get(e, 0) + 1
+    if not edge_counts or any(v != 2 for v in edge_counts.values()):
+        return False
     flipped_tris = 0
     seen_nrms = set()
-    for p in mesh.get("primitives", []):
+    for p in prims:
         if p.get("mode", 4) != 4 or "indices" not in p or "POSITION" not in p.get("attributes", {}):
             continue
         acc = p["indices"]
@@ -700,7 +751,10 @@ def f_neck_lt90_fold(j, b):
 
 
 def f_uv_shred(j, b):
-    """Stretch and shred UVs (>15x anisotropy) across a patch of vertices."""
+    """Stretch and shred UVs (>15x anisotropy) across the whole primitive: every vertex's
+    u is collapsed toward 0 with an alternating 0.6 jump, v stretched 0.9.
+    Returns False when the original UVs have no area to shred (all one point / zero
+    area), where rfcheck's own has_real_uv guard cannot fire either."""
     p = largest_indexed_prim(j)
     if not p or "TEXCOORD_0" not in p.get("attributes", {}):
         return False
@@ -710,11 +764,17 @@ def f_uv_shred(j, b):
     cnt = j["accessors"][uv_acc]["count"]
     if cnt < 20:
         return False
-    for i in range(0, cnt, 3):
+    pts = []
+    for i in range(cnt):
         off_u, _ = elem(j, uv_acc, i, 0)
         off_v, _ = elem(j, uv_acc, i, 1)
-        u = struct.unpack_from("<f", b, off_u)[0]
-        v = struct.unpack_from("<f", b, off_v)[0]
+        pts.append((struct.unpack_from("<f", b, off_u)[0], struct.unpack_from("<f", b, off_v)[0]))
+    if len(set(pts)) < 4:
+        return False
+    for i in range(cnt):
+        off_u, _ = elem(j, uv_acc, i, 0)
+        off_v, _ = elem(j, uv_acc, i, 1)
+        u, v = pts[i]
         struct.pack_into("<f", b, off_u, u * 0.02 + (0.6 if i % 2 == 0 else 0.0))
         struct.pack_into("<f", b, off_v, v * 0.9)
     return True
@@ -741,7 +801,9 @@ def f_ref_fold(j, b):
 
 
 def f_nicked_chin(j, b):
-    """Plant a localized chin/jaw silhouette nick (>4 px drift, tested with --reference)."""
+    """Plant a localized chin/jaw silhouette nick (>4 px drift, tested with --reference).
+    Moves the chin-band vertices inward by a fraction of mesh height (a pure scale toward
+    the x/z axis moves nothing on an object that is centred off-axis, or straddles it)."""
     p = largest_indexed_prim(j)
     if not p:
         return False
@@ -750,15 +812,15 @@ def f_nicked_chin(j, b):
     ys = [v[1] for v in pos]
     h = max(ys) - min(ys)
     ymin = min(ys)
-    # Push an unmistakable notch inward on the lower-head/chin silhouette zone
     changed = 0
+    shift = 0.14 * h
     for i, (x, y, z) in enumerate(pos):
         t = (y - ymin) / max(h, 1e-6)
         if 0.80 <= t <= 0.92 and abs(x) < 0.12 * h:
             off_z, _ = elem(j, pos_acc, i, 2)
             off_x, _ = elem(j, pos_acc, i, 0)
-            struct.pack_into("<f", b, off_z, z * 0.45)
-            struct.pack_into("<f", b, off_x, x * 0.45)
+            struct.pack_into("<f", b, off_z, z - (shift if z >= 0 else -shift))
+            struct.pack_into("<f", b, off_x, x - (shift if x >= 0 else -shift) * 0.3)
             changed += 1
     return changed >= 4
 
@@ -795,9 +857,11 @@ FAULTS = [
 ]
 
 
-def check(path, reference=None):
+def check(path, reference=None, cls=None):
     t0 = time.time()
     cmd = [CLI, "--json"]
+    if cls:
+        cmd.extend(["--class", cls])
     if reference is not None:
         cmd.extend(["--reference", reference])
     cmd.append(path)
@@ -819,14 +883,50 @@ def check(path, reference=None):
     return p.returncode, sorted(set(c for c in codes if c)), dt
 
 
+CLASSES = ("hero", "npc", "monster", "prop", "weapon", "level")
+
+
+def corpus_files(root):
+    """Real GLBs under a corpus dir: `<root>/<class>/<name>.glb` (class from the
+    folder, optional) or flat `<root>/*.glb` (unclassed). Sorted for determinism."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            if not fn.endswith(".glb"):
+                continue
+            path = os.path.join(dirpath, fn)
+            rel = os.path.relpath(path, root).split(os.sep)
+            cls = rel[0] if len(rel) > 1 and rel[0] in CLASSES else None
+            out.append((path, cls))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("files", nargs="*")
     ap.add_argument("--tag", default=datetime.date.today().isoformat())
     ap.add_argument("--check", action="store_true", help="Exit 1 on any missed fault or clean false alarm")
+    ap.add_argument(
+        "--corpus",
+        action="append",
+        default=[],
+        help="Real GLB corpus dir (layout <class>/<name>.glb or flat): files that may carry "
+        "pre-existing findings, which are recorded as baseline and masked from scoring. "
+        "Defaults to $RFCHECK_CORPUS when set.",
+    )
     a = ap.parse_args()
     if not os.path.exists(CLI):
         subprocess.run(["cargo", "build", "--release", "-j2"], cwd=ROOT, check=True)
+
+    corpus_dirs = list(a.corpus)
+    if not corpus_dirs and os.environ.get("RFCHECK_CORPUS"):
+        corpus_dirs = [d for d in os.environ["RFCHECK_CORPUS"].split(":") if d]
+    corpus = []
+    for d in corpus_dirs:
+        if not os.path.isdir(d):
+            ap.error(f"--corpus {d}: no such directory")
+        corpus.extend(corpus_files(d))
 
     with tempfile.TemporaryDirectory() as synth_dir:
         synth_files = []
@@ -836,30 +936,37 @@ def main():
             synth_files.append(sp)
 
         if a.files:
-            files = list(a.files)
+            entries = [(f, None, False) for f in list(a.files)]
         else:
             extra = sorted(glob.glob(os.path.expanduser("~/Games/_blender/motion/bench/results/baseline/*/*.glb")))
-            files = synth_files + extra
+            entries = [(f, None, False) for f in synth_files + extra]
+        entries += [(f, cls, True) for f, cls in corpus]
 
         out = os.path.join(HERE, "results", a.tag)
         os.makedirs(out, exist_ok=True)
         rows, times = [], []
         clean_alarms = []
-        for f in files:
-            rc, codes, dt = check(f, reference=f)
+        corpus_baseline = []
+        for f, cls, masked in entries:
+            rc, codes, dt = check(f, reference=f, cls=cls)
             times.append(dt)
             bad = [c for c in codes if not c.startswith("P_")]
-            if bad:
+            if masked:
+                corpus_baseline.append((os.path.basename(f), bad))
+            elif bad:
                 clean_alarms.append((os.path.basename(f), bad))
+            base = set(codes)
             for code, fn, needs_ref in FAULTS:
+                expected = code.split(":")[0]
+                if masked and expected in base:
+                    continue  # the file already reports this code: a "hit" would prove nothing
                 j, b = read(f)
                 if not fn(j, b):
                     continue
                 m = os.path.join(out, "mut.glb")
                 write(m, j, b)
-                rc2, codes2, dt2 = check(m, reference=f if needs_ref else None)
+                rc2, codes2, dt2 = check(m, reference=f if needs_ref else None, cls=cls)
                 times.append(dt2)
-                expected = code.split(":")[0]
                 rows.append({
                     "file": os.path.basename(f),
                     "fault": code,
@@ -876,8 +983,11 @@ def main():
     summary = {
         "tag": a.tag,
         "date": datetime.datetime.now().isoformat(timespec="seconds"),
-        "clean_files": len(files),
+        "clean_files": len(entries),
+        "synthetic_clean_files": len(synth_files) if not a.files else 0,
+        "corpus_files": len(corpus),
         "clean_false_alarms": clean_alarms,
+        "corpus_baseline": corpus_baseline,
         "detection": det,
         "rows": rows,
         "median_ms": sorted(times)[len(times) // 2] * 1000 if times else None,
@@ -888,8 +998,10 @@ def main():
     L = [
         f"# rfcheck fault-injection bench `{a.tag}`",
         "",
-        f"{len(files)} clean GLBs (humanoid, animal, decimated-character + optional corpus); "
-        f"false alarms on them: {len(clean_alarms)}; median check {median_str}.",
+        f"{len(entries)} clean GLBs ({len(corpus)} real corpus files, {len(entries) - len(corpus)} "
+        f"synthetic/CLI); false alarms on synthetic clean files: {len(clean_alarms)}; "
+        f"corpus files with pre-existing findings (baseline-masked): "
+        f"{sum(1 for _, b in corpus_baseline if b)}/{len(corpus_baseline)}; median check {median_str}.",
         "",
         "| injected fault | detected |",
         "|---|---|",
@@ -897,6 +1009,10 @@ def main():
     for code, _, _ in FAULTS:
         d, n = det.get(code, [0, 0])
         L.append(f"| {code} | {d}/{n} |")
+    if corpus_baseline:
+        L += ["", "## Corpus baseline (masked from scoring)", "", "| file | baseline findings |", "|---|---|"]
+        for name, bad in corpus_baseline:
+            L.append(f"| {name} | {', '.join(bad) if bad else '-'} |")
     with open(os.path.join(out, "scorecard.md"), "w") as fh:
         fh.write("\n".join(L) + "\n")
     hist = os.path.join(HERE, "history")
@@ -907,7 +1023,7 @@ def main():
 
     if a.check:
         errs = []
-        if not files:
+        if not entries:
             errs.append("no clean files checked")
         if clean_alarms:
             errs.append(f"clean false alarms: {clean_alarms}")

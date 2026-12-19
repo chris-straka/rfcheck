@@ -373,10 +373,21 @@ errors (exit 2).
 cargo run --example bevy_fixtures -- /tmp/rf_fixtures   # clean + one per B_*/L_* code
 ./target/release/rfcheck --class level /tmp/rf_fixtures/*.glb
 cd glbkit/compat/bevy && cargo run --release --example check -- /tmp/rf_fixtures/*.glb
+python3 bench/faults.py --check                          # 3 synthetic clean GLBs
+python3 bench/faults.py --check --corpus DIR            # + real GLBs under DIR/<class>/<name>.glb
 ```
 
 Each fixture is named after the code it should raise; Bevy must fail
 the load-fatal ones and report the lost targets/clip names for the
 silent ones. Last run: see `TODO.md` (2026-10-06).
+
+`bench/faults.py --check` injects one fault per code into every clean GLB and fails
+on any missed fault, zero-sample fault or false alarm on a clean file. `--corpus DIR`
+(or `$RFCHECK_CORPUS`, `:`-separated) adds real GLBs laid out `<DIR>/<class>/<name>.glb`
+or flat; a real file that already carries findings keeps them as its recorded baseline
+(printed in the scorecard) and a fault whose expected code is in that baseline is skipped
+for that file, so a "detection" always means the injection added something new. Last
+measured run: 23 GLBs (20 real corpus files + 3 synthetic; 19/20 corpus files carry
+pre-existing findings), 25/25 fault classes detected 100%, 0 false alarms, median 15 ms.
 
 License: MIT.

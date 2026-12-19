@@ -59,7 +59,7 @@ confirmed against Bevy's loader (glbkit/compat/README.md).
 - [x] gk (games/_tools, not this repo): fail on `B_*` and `L_*` (`_tools` e0718d7f);
       map `levels = "level"` in `class_by_dir` so levels get the LOD checks
       (`_tools` ee62a203, gate test `a_level_export_is_checked_as_class_level`).
-      HLH `gk validate assets` now reports 11 level findings (10 `B_IMAGE_CODEC`
+      a game's `gk validate assets` now reports 11 level findings (10 `B_IMAGE_CODEC`
       JPEG textures, 1 `B_EXT_REQUIRED` meshopt) that it previously skipped.
 - [ ] Required clip set per class (e.g. a game needs idle/walk/run/attack_1-3/
       dodge/hit/death; the game panics on a missing one). Needs string
