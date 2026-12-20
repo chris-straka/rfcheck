@@ -60,7 +60,12 @@ confirmed against Bevy's loader (glbkit/compat/README.md).
       map `levels = "level"` in `class_by_dir` so levels get the LOD checks
       (`_tools` ee62a203, gate test `a_level_export_is_checked_as_class_level`).
       a game's `gk validate assets` now reports 11 level findings (10 `B_IMAGE_CODEC`
-      JPEG textures, 1 `B_EXT_REQUIRED` meshopt) that it previously skipped.
+      JPEG textures, 1 `B_EXT_REQUIRED` meshopt) that it previously skipped. Triaged
+      against the game's real build: no feature/MIME/extension false positive — 6 JPEG
+      findings are source-vs-packed configuration mismatch (the packer rewrites external
+      JPEGs to PNG; shipped copies clean), 4 JPEG + 1 meshopt are unshipped, unreferenced
+      embedded-image exports (packer copies them verbatim if shipped). Next fix in that
+      game: delete the unused exports or externalise embedded images; no rfcheck change.
 - [x] Required clip set per class (e.g. a game needs idle/walk/run/attack_1-3/
       dodge/hit/death; the game panics on a missing one). Done: `required_clips`
       string lists in `budget.toml`/JSON (top-level or `[class.X]`) warn

@@ -22,8 +22,8 @@ GLB reader (pinned by rev, `86abd1e`).
     `[assets] class_by_dir` / `class_by_file` (`gk/src/config.rs`).
   - motion `tools/tripo_rig.py`: contract, class budget from `--print-budget`.
   - meshweights `rust/Cargo.toml`: glbkit at `86abd1e`.
-- Tests: 124 (`cargo test --locked`): 117 unit + 7 `tests/budget_toml.rs`; `src/checks.rs` 50,
-  `src/mesh.rs` 29, `src/budget.rs` 21, `src/bevy.rs` 10, `src/reference.rs` 7.
+- Tests: 125 (`cargo test --locked`): 118 unit + 7 `tests/budget_toml.rs`; `src/checks.rs` 50,
+  `src/mesh.rs` 29, `src/budget.rs` 22, `src/bevy.rs` 10, `src/reference.rs` 7.
   CI (fmt, clippy `-D warnings`, test) is green.
 - Benchmark: `bench/faults.py --check` is a gate and passes on main — 73/73 detections over
   25 fault classes on 3 clean procedural GLBs (humanoid, animal, decimated character), 0
@@ -54,8 +54,20 @@ GLB reader (pinned by rev, `86abd1e`).
 - **Level routing in gk is done, but the findings it surfaces are not.** gk (`_tools`
   `ee62a203`) now maps `levels = "level"` in its built-in `class_by_dir`, so level GLBs
   reach rfcheck with the `B_*`/`L_*` fail rules. On one game that surfaced 11 findings in
-  level GLBs (10 `B_IMAGE_CODEC` JPEG textures, 1 `B_EXT_REQUIRED` meshopt); they still
-  need fixing or recording in that game's repo.
+  level GLBs (10 `B_IMAGE_CODEC` JPEG textures, 1 `B_EXT_REQUIRED` meshopt). Triaged
+  against that game's real build: none is a feature/MIME/extension false positive. Its
+  Bevy 0.20 enables `png`/`hdr`/`ktx2` only (no `jpeg`; a direct `image` crate dependency
+  with `jpeg` does not turn on `bevy_image/jpeg`), its glTF crate enables neither
+  `EXT_meshopt_compression` nor `KHR_mesh_quantization`, all 10 images are real JPEGs
+  (mime or extension and bytes agree), and the required extensions are actually used.
+  Split: 6 JPEG findings are configuration mismatch — source exports whose external
+  JPEG textures the game's packer rewrites to PNG before shipping; the shipped copies
+  have no `B_*`. The other 4 JPEGs plus the meshopt requirement are on unshipped,
+  unreferenced source exports with embedded images; the packer only rewrites GLBs with
+  external image URIs, so it would copy those images verbatim if shipped. Real failures
+  only if something loads them. Next fix in that game (not rfcheck): delete those
+  unused exports or make the packer externalise embedded images. gk has no codec
+  forwarding, but its default codec set matches this game's build.
 - **The triangle budget is only a warning** (`P_TRIS`), so callers that want to fail on it
   read `--print-budget` themselves. rfcheck is the one place the numbers live:
   `--print-budget` prints `max_tris_per_mesh` (the class cap) and `clean_tris_per_mesh`
@@ -107,7 +119,8 @@ Open:
 - **rfcheck-9. Route `levels/` through rfcheck in gk.** DONE in `_tools` `ee62a203`:
   `levels = "level"` added to gk's built-in `class_by_dir`, gate test
   `a_level_export_is_checked_as_class_level`; a game's `validate assets` 14 -> 25 failures
-  (11 new level findings). The findings it surfaced still need fixing or recording.
+  (11 new level findings). The 11 were triaged: no rfcheck defect; see "Where it falls
+  short" for the source-vs-packed split and the next fix in that game.
 - **rfcheck-10. Widen the clean set.** DONE: `bench/faults.py --corpus DIR` (or
   `$RFCHECK_CORPUS`) adds real GLBs (`<DIR>/<class>/<name>.glb` or flat) with baseline
   masking (a real file's own findings are recorded and a fault whose code it already
