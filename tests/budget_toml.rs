@@ -296,6 +296,7 @@ fn game_budget_dir_argument_and_print_budget() {
         let j = parse_stdout_json(&out);
         assert_eq!(j["class"], json!("monster"));
         assert_eq!(j["max_tris_per_mesh"], json!(18_000));
+        assert_eq!(j["clean_tris_per_mesh"], json!(16_740));
         assert_eq!(j["max_verts_per_mesh"], json!(12_000));
         assert_eq!(j["max_texture_dim"], json!(1024));
         assert_eq!(j["max_influences"], json!(4));

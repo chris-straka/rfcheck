@@ -47,6 +47,18 @@ pub const D_MAX_BONES: usize = 256;
 pub const BUDGET_KEYS: &str = "max_tris_per_mesh, max_verts_per_mesh, \
      max_texture_dim, max_influences, max_bones, required_clips";
 
+/// The clean step's triangle target as a share of `max_tris_per_mesh`:
+/// seams split vertices on export and the cap is per mesh, so the
+/// pre-rig clean cut aims a little under the cap. This is the one place
+/// the share is set; `--print-budget` prints `clean_tris_per_mesh`.
+pub const CLEAN_TRIS_SHARE: usize = 93;
+pub const CLEAN_TRIS_PCT: usize = 100;
+
+/// `clean_tris_per_mesh` for a class cap: `share * cap / 100`, floor.
+pub fn clean_tris_for(cap: usize) -> usize {
+    ((cap as u128) * (CLEAN_TRIS_SHARE as u128) / (CLEAN_TRIS_PCT as u128)) as usize
+}
+
 /// Asset class for per-class budgets (`--class`). Heroes are the
 /// player cast, NPCs background humanoids, monsters creatures and
 /// bosses, props static kit pieces, weapons hand-held props.
@@ -1502,6 +1514,27 @@ mod tests {
         .is_err());
         assert!(parse_budget_set(r#"{"required_clips": "idle"}"#).is_err());
         assert!(parse_budget_set(r#"{"class": {"hero": {"required_clips": [1]}}}"#).is_err());
+    }
+
+    #[test]
+    fn clean_tris_target_is_93_percent_of_each_class_cap() {
+        use AssetClass::*;
+        assert_eq!(clean_tris_for(25_000), 23_250);
+        assert_eq!(clean_tris_for(8_000), 7_440);
+        assert_eq!(clean_tris_for(20_000), 18_600);
+        assert_eq!(clean_tris_for(2_000), 1_860);
+        assert_eq!(clean_tris_for(100_000), 93_000);
+        assert_eq!(clean_tris_for(0), 0);
+        assert_eq!(
+            clean_tris_for(usize::MAX),
+            ((usize::MAX as u128) * 93 / 100) as usize
+        );
+        // Every class's default cap yields a target under itself.
+        for c in [Hero, Npc, Monster, Prop, Weapon, Level] {
+            let b = Budget::mobile_for(c);
+            let t = clean_tris_for(b.max_tris_per_mesh);
+            assert!(t < b.max_tris_per_mesh && t > 0, "{c:?}: {t}");
+        }
     }
 
     #[test]

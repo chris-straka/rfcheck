@@ -16,7 +16,9 @@ GLB reader (pinned by rev, `86abd1e`).
 
 - Callers:
   - gk `src/validate_assets.rs` (`rfcheck_exports`): `D_*`, `B_*` and `L_*` fail;
-    everything else (`P_*`, `R_*`, `M_*`) warns. Classes come from
+    everything else (`P_*`, `R_*`, `M_*`) warns. `--strict-mesh` or
+    `[assets] strict_mesh = true` in `gamekit.toml` passes `--strict-mesh` to rfcheck,
+    so `M_*` mesh-hygiene findings fail. Classes come from
     `[assets] class_by_dir` / `class_by_file` (`gk/src/config.rs`).
   - motion `tools/tripo_rig.py`: contract, class budget from `--print-budget`.
   - meshweights `rust/Cargo.toml`: glbkit at `86abd1e`.
@@ -42,28 +44,35 @@ GLB reader (pinned by rev, `86abd1e`).
 - **Trust:** the `X_*` rules are objective by construction. Each `B_*` rule is checked
   against the real 0.20.0 loader via the 19 fixtures in `gates/rfcheck-1/gate.sh`.
 - **Can it fail? Yes.** `faults.py --check` exits 1 on a missed fault or false alarm.
-- **Missing:** the clean set is 3 procedural fixtures only (no real CC0 humans, creatures,
-  Tripo decimations, props, levels). Pass clean GLBs on the command line to widen it.
+- **Clean set:** 3 procedural fixtures by default, plus real GLBs from `--corpus DIR`
+  (or `$RFCHECK_CORPUS`): 20 files (CC0 animals, raw and decimated Tripo, levels, props)
+  were measured with 19/20 carrying baseline-masked findings and 25/25 fault classes
+  detected, 0 false alarms, median 15 ms. Corpus files stay outside the repo.
 
 ## Where it falls short
 
-- **gk never routes `levels/` to rfcheck.** `gk/src/config.rs`'s built-in `class_by_dir`
-  maps `player`, `npcs`, `enemies`, `bosses` only, and no game's `gamekit.toml` adds
-  `levels`. So level GLBs skip the `B_*`/`L_*` fail rules. Measured on one game's 186 level
-  GLBs with `--class level`: 35 files have findings — 10 `B_IMAGE_CODEC` (JPEG textures in
-  level GLBs), 1 `B_EXT_REQUIRED` (meshopt+quantization), 112 `M_FLIPPED_NORMAL`.
-  Mapping `levels = "level"` would surface those as failures.
+- **Level routing in gk is done, but the findings it surfaces are not.** gk (`_tools`
+  `ee62a203`) now maps `levels = "level"` in its built-in `class_by_dir`, so level GLBs
+  reach rfcheck with the `B_*`/`L_*` fail rules. On one game that surfaced 11 findings in
+  level GLBs (10 `B_IMAGE_CODEC` JPEG textures, 1 `B_EXT_REQUIRED` meshopt); they still
+  need fixing or recording in that game's repo.
 - **The triangle budget is only a warning** (`P_TRIS`), so callers that want to fail on it
-  read `--print-budget` themselves. The monster cap is 20k (`src/budget.rs`), while
-  `tripo_rig.py` targets 93% of the class budget: one number, two places.
-- **`M_*` codes are warn-level in rfcheck**, and gk only fails `D_*`/`B_*`/`L_*`. A game
-  that wants hygiene to fail must run `rfcheck --strict-mesh` itself.
+  read `--print-budget` themselves. rfcheck is the one place the numbers live:
+  `--print-budget` prints `max_tris_per_mesh` (the class cap) and `clean_tris_per_mesh`
+  (93% of it, the clean step's target, floored, one share constant in `src/budget.rs`).
+  motion's `tripo_rig.py` and `creature_gates.py` both read the printed number, with a
+  fallback only when rfcheck is missing.
+- **`M_*` codes are warn-level in rfcheck by default**, and gk fails `D_*`/`B_*`/`L_*`.
+  gk can now opt in: `gk validate assets --strict-mesh` or `[assets] strict_mesh = true`
+  in `gamekit.toml` runs rfcheck with `--strict-mesh`, so `M_*` findings fail while
+  `P_*`/`R_*` stay warnings. Measured on one game: 25 -> 4,678 failures (4,653 `M_*`),
+  5,455 -> 802 warnings.
 
 ## Code health
 
 The code is clean: every `unwrap`/`expect` is inside tests, and every input error exits 2.
 
-1. Two big files: `src/checks.rs` (49 tests) and `src/budget.rs` (19) hold rules and tests
+1. Two big files: `src/checks.rs` (50 tests) and `src/budget.rs` (21) hold rules and tests
    together. Readable, low priority.
 2. `src/mesh.rs` is ~2,600 lines with the hygiene builder, UV stats and all their tests.
 3. `glbkit/compat/bevy` is a standalone crate with a committed `Cargo.lock`; keep it in

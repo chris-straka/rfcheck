@@ -61,6 +61,7 @@ confirmed against Bevy's loader (glbkit/compat/README.md).
       (`_tools` ee62a203, gate test `a_level_export_is_checked_as_class_level`).
       a game's `gk validate assets` now reports 11 level findings (10 `B_IMAGE_CODEC`
       JPEG textures, 1 `B_EXT_REQUIRED` meshopt) that it previously skipped.
-- [ ] Required clip set per class (e.g. a game needs idle/walk/run/attack_1-3/
-      dodge/hit/death; the game panics on a missing one). Needs string
-      lists in the budget file format.
+- [x] Required clip set per class (e.g. a game needs idle/walk/run/attack_1-3/
+      dodge/hit/death; the game panics on a missing one). Done: `required_clips`
+      string lists in `budget.toml`/JSON (top-level or `[class.X]`) warn
+      `P_CLIP_MISSING` naming the absent clips (rfcheck-11, `4d901e0`).

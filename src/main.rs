@@ -46,7 +46,9 @@ fn print_help() {
          silhouette drift (>1.5 px) against a high-poly source GLB.\n\
          --strict-mesh treats M_* mesh-hygiene/conversion findings as failures.\n\
          --print-budget prints one class's budget as JSON and exits: the\n\
-         one place tools read a class's triangle budget from."
+         one place tools read a class's triangle budget from (the cap\n\
+         `max_tris_per_mesh` and the pre-rig clean target\n\
+         `clean_tris_per_mesh`, 93% of the cap for seam splits)."
     );
 }
 
@@ -154,9 +156,10 @@ fn main() -> ExitCode {
         };
         let b = set.for_class(class);
         println!(
-            "{{\"class\": \"{}\", \"max_tris_per_mesh\": {}, \"max_verts_per_mesh\": {}, \"max_texture_dim\": {}, \"max_influences\": {}, \"max_bones\": {}}}",
+            "{{\"class\": \"{}\", \"max_tris_per_mesh\": {}, \"clean_tris_per_mesh\": {}, \"max_verts_per_mesh\": {}, \"max_texture_dim\": {}, \"max_influences\": {}, \"max_bones\": {}}}",
             class.map(|c| c.name()).unwrap_or("generic"),
             b.max_tris_per_mesh,
+            budget::clean_tris_for(b.max_tris_per_mesh),
             b.max_verts_per_mesh,
             b.max_texture_dim,
             b.max_influences,

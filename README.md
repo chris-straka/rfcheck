@@ -212,18 +212,22 @@ in the summary (`, class hero`), and in JSON (`"class"` key, present
 only for classed runs). `--class` implies budget checks, like
 `--budget`. `rfcheck --print-budget --class NAME` prints one class's
 budget as JSON: tools read a class's budget from there, never a copy.
+The JSON carries the cap (`max_tris_per_mesh`) and the pre-rig clean step's
+triangle target (`clean_tris_per_mesh`, 93% of the cap, floored — seams split
+vertices on export and the cap is per mesh; one share constant in
+`src/budget.rs`).
 The hero's 25,000 triangles were set on 2026-11-19 by the orchestrating
 session for HLH's hero (one body always on screen, a Mac-first game, his
 face at talk distance; 15,000 is what cost him his face).
 
-| Class | Tris | Verts | Tex px | Infl | Bones |
-| --- | --- | --- | --- | --- | --- |
-| `hero` | 25,000 | 16,667 | 1024 | 4 | 160 |
-| `npc` | 8,000 | 6,000 | 512 | 4 | 65 |
-| `monster` | 20,000 | 12,000 | 1024 | 4 | 128 |
-| `prop` | 2,000 | 1,500 | 512 | 4 | 64 |
-| `weapon` | 2,000 | 1,500 | 512 | 4 | 16 |
-| `level` | 100,000 | 65,535 | 2048 | 4 | 256 |
+| Class | Tris | Clean target | Verts | Tex px | Infl | Bones |
+| --- | --- | --- | --- | --- | --- | --- |
+| `hero` | 25,000 | 23,250 | 16,667 | 1024 | 4 | 160 |
+| `npc` | 8,000 | 7,440 | 6,000 | 512 | 4 | 65 |
+| `monster` | 20,000 | 18,600 | 12,000 | 1024 | 4 | 128 |
+| `prop` | 2,000 | 1,860 | 1,500 | 512 | 4 | 64 |
+| `weapon` | 2,000 | 1,860 | 1,500 | 512 | 4 | 16 |
+| `level` | 100,000 | 93,000 | 65,535 | 2048 | 4 | 256 |
 
 Heroes get 5k–15k tris and 512–1024 px textures (a mid-poly
 stylized hero that reads on a phone screen)
@@ -305,7 +309,9 @@ section, same fallback as the numeric keys) names the animation clips a
 classed export must carry, because the game looks clips up by name and
 panics when a missing one is asked for. A missing one warns
 `P_CLIP_MISSING` naming the absent clips in list order (still exit 0);
-empty or absent means no clip check. `--print-budget` JSON is unchanged.
+empty or absent means no clip check. `--print-budget` JSON gains only the numeric
+`clean_tris_per_mesh` field (see "Asset classes" above), so readers of the old keys are
+unaffected.
 
 Legacy flat TOML (without `schema`) and JSON files keep working unchanged:
 
